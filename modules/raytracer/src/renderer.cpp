@@ -150,7 +150,8 @@ Vec3 Renderer::trace(const Scene& scene, Ray ray, int maxDepth, bool nee, Rng& r
                 first.normal = -ray.direction;
                 first.depth = 1e4f;
             }
-            radiance += throughput * scene.sky(ray.direction);
+            radiance += throughput *
+                        scene.environmentRadiance(ray.direction, prevDiffuse ? prevBsdfPdf : 0.0f);
             break;
         }
 
@@ -190,7 +191,9 @@ Vec3 Renderer::trace(const Scene& scene, Ray ray, int maxDepth, bool nee, Rng& r
                     Hit sh;
                     if (cosS > 0.0f && ls.pdf > 0.0f) {
                         const bool visible =
-                            ls.distance < 1e29f
+                            ls.environment
+                                ? !scene.intersect({hit.point, ls.direction}, 1e-3f, 1e30f, sh)
+                            : ls.distance < 1e29f
                                 ? !scene.intersect({hit.point, ls.direction}, 1e-3f,
                                                    ls.distance * 0.999f, sh)
                                 : (scene.intersect({hit.point, ls.direction}, 1e-3f, 1e30f, sh) &&

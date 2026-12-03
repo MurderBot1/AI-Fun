@@ -8,12 +8,12 @@ initialises a Vulkan instance when a Vulkan loader is available.
 - `modules/<name>/include` (`.h`) and `modules/<name>/src` (`.cpp`), each with a `premake5.lua`
   - `raytracer` – CPU path tracer (BVH, spheres/triangles, diffuse/metal/glass/emissive, thin-lens camera,
     progressive multi-threaded renderer, next-event estimation with MIS for sphere/triangle lights, variance-guided à-trous denoiser for the
-    displayed frame, preset scenes: showcase / Cornell box / glass gallery, Wavefront OBJ loader, Reinhard/ACES tone mapping, exposure and bloom, procedural and image textures). No GPU or window needed.
+    displayed frame, preset scenes: showcase / Cornell box / glass gallery, Wavefront OBJ loader, Reinhard/ACES tone mapping, exposure and bloom, procedural and image textures, sun + importance-sampled HDRI environment lighting). No GPU or window needed.
   - `glfw` – window wrapper around GLFW
   - `vulkan` – Vulkan backend (instance/device/swapchain/frame loop, texture upload; loaded with volk)
   - `ui` – Dear ImGui on top of GLFW + the Vulkan backend
   - `audio` – miniaudio engine wrapper (volume, test tone, file playback); degrades to a no-op without a device
-- `tools/rtcli` – headless renderer that writes a PPM: `rtcli [--denoise] [--no-nee] [--scene showcase|cornell|glass] [--tonemap clamp|reinhard|aces] [--bloom N] [--obj model.obj] [width height samples out.ppm]`
+- `tools/rtcli` – headless renderer that writes a PPM: `rtcli [--denoise] [--no-nee] [--scene showcase|cornell|glass] [--tonemap clamp|reinhard|aces] [--bloom N] [--sun ELEV_DEG] [--hdr map.hdr] [--obj model.obj] [width height samples out.ppm]`
 - `tests/` – doctest unit tests (math, BVH vs brute force, renderer determinism, audio/Vulkan failure paths)
 - `vendor/` – submodules: GLFW, Vulkan-Headers, volk, Dear ImGui, miniaudio, doctest
 

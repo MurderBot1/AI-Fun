@@ -1,7 +1,9 @@
 #pragma once
 
+#include "raytracer/hdri.h"
 #include "raytracer/math.h"
 
+#include <memory>
 #include <vector>
 
 namespace rt {
@@ -63,6 +65,7 @@ struct LightSample {
     float pdf = 0;      // solid-angle density, already including the light-selection probability
     Vec3 radiance;      // emitted radiance
     int light = -1;
+    bool environment = false; // sun or HDRI: the shadow ray must escape the scene entirely
 };
 
 class Scene {
@@ -90,7 +93,8 @@ class Scene {
     bool intersectBruteForce(const Ray& ray, float tMin, float tMax, Hit& hit) const;
 
     // Emissive spheres and triangles, collected by build(). Used for next-event estimation.
-    size_t lightCount() const { return m_lights.size(); }
+    // Includes the sun and the HDRI when they are set.
+    size_t lightCount() const { return m_lights.size() + environmentLights(); }
     // Picks a light uniformly and samples a direction towards it. False if there are no lights or
     // the point cannot see any part of the chosen one.
     bool sampleLight(const Vec3& from, Rng& rng, LightSample& out) const;
@@ -105,7 +109,25 @@ class Scene {
     Vec3 skyBottom{1.0f, 1.0f, 1.0f};
     float skyIntensity = 1.0f;
 
-    Vec3 sky(const Vec3& dir) const;
+    // A distant disc light (e.g. the sun). Disabled while radiance is black or the radius is 0.
+    struct Sun {
+        Vec3 direction{0.4f, 0.8f, 0.3f}; // points from the scene towards the sun
+        Vec3 radiance{0, 0, 0};
+        float angularRadius = 0.0f; // radians (the real sun is ~0.0047)
+    } sun;
+    bool sunEnabled() const {
+        return maxComponent(sun.radiance) > 0.0f && sun.angularRadius > 0.0f;
+    }
+
+    // Replaces the gradient sky with an importance-sampled environment map.
+    void setHdri(std::shared_ptr<const Hdri> hdri) { m_hdri = std::move(hdri); }
+    const Hdri* hdri() const { return m_hdri && m_hdri->valid() ? m_hdri.get() : nullptr; }
+
+    // Background radiance seen along `dir` (gradient, sun disc and HDRI).
+    Vec3 sky(const Vec3& dir) const { return environmentRadiance(dir, 0.0f); }
+    // Same, but the sun and HDRI parts are MIS-weighted against a BSDF sample that had solid-angle
+    // density `bsdfPdf` (the gradient is never light-sampled, so it counts fully). 0 = no MIS.
+    Vec3 environmentRadiance(const Vec3& dir, float bsdfPdf) const;
 
   private:
     struct Node {
@@ -132,6 +154,9 @@ class Scene {
         uint32_t index = 0; // sphere or triangle index
     };
 
+    size_t environmentLights() const { return (sunEnabled() ? 1 : 0) + (hdri() ? 1 : 0); }
+
+    std::shared_ptr<const Hdri> m_hdri;
     std::vector<Light> m_lights;
     std::vector<int> m_sphereLight, m_triangleLight; // light index per primitive, or -1
     std::vector<Material> m_materials;

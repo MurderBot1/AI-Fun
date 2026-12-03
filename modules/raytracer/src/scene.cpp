@@ -146,9 +146,36 @@ void Scene::addPlane(Vec3 point, Vec3 normal, int material, float halfSize) {
     addQuad(point - u - v, point + u - v, point + u + v, point - u + v, material);
 }
 
-Vec3 Scene::sky(const Vec3& dir) const {
-    float t = 0.5f * (dir.y + 1.0f);
-    return lerp(skyBottom, skyTop, t) * skyIntensity;
+namespace {
+constexpr float kPiS = 3.14159265358979f;
+
+// Power-heuristic weight of the BSDF strategy against a light strategy (1 when no MIS applies).
+float bsdfWeight(float bsdfPdf, float lightPdf) {
+    if (bsdfPdf <= 0.0f)
+        return 1.0f;
+    const float b2 = bsdfPdf * bsdfPdf;
+    return b2 / (b2 + lightPdf * lightPdf);
+}
+} // namespace
+
+Vec3 Scene::environmentRadiance(const Vec3& dir, float bsdfPdf) const {
+    Vec3 out{0, 0, 0};
+    const float pick = lightCount() > 0 ? 1.0f / static_cast<float>(lightCount()) : 0.0f;
+    if (const Hdri* h = hdri()) {
+        const Vec3 r = h->radiance(dir) * skyIntensity;
+        out += r * bsdfWeight(bsdfPdf, pick * h->pdf(dir));
+    } else {
+        const float t = 0.5f * (dir.y + 1.0f);
+        out += lerp(skyBottom, skyTop, t) * skyIntensity;
+    }
+    if (sunEnabled()) {
+        const float cosMax = std::cos(sun.angularRadius);
+        if (dot(dir, normalize(sun.direction)) >= cosMax) {
+            const float pdf = pick / (2.0f * kPiS * (1.0f - cosMax));
+            out += sun.radiance * bsdfWeight(bsdfPdf, pdf);
+        }
+    }
+    return out;
 }
 
 void Scene::Bounds::grow(const Vec3& p) {
@@ -335,11 +362,42 @@ void basis(const Vec3& w, Vec3& u, Vec3& v) {
 } // namespace
 
 bool Scene::sampleLight(const Vec3& from, Rng& rng, LightSample& out) const {
-    if (m_lights.empty())
+    const size_t total = lightCount();
+    if (total == 0)
         return false;
-    const float pick = 1.0f / static_cast<float>(m_lights.size());
-    const int idx = std::min(static_cast<int>(m_lights.size()) - 1,
-                             static_cast<int>(rng.nextFloat() * m_lights.size()));
+    const float pick = 1.0f / static_cast<float>(total);
+    const int idx =
+        std::min(static_cast<int>(total) - 1, static_cast<int>(rng.nextFloat() * total));
+    out.environment = false;
+
+    if (idx >= static_cast<int>(m_lights.size())) { // sun or HDRI
+        out.environment = true;
+        out.light = -1;
+        out.distance = 1e30f;
+        const bool isSun = sunEnabled() && idx == static_cast<int>(m_lights.size());
+        if (isSun) {
+            const float cosMax = std::cos(sun.angularRadius);
+            const float cosT = 1.0f - rng.nextFloat() * (1.0f - cosMax);
+            const float sinT = std::sqrt(std::max(0.0f, 1.0f - cosT * cosT));
+            const float phi = 2.0f * kPi * rng.nextFloat();
+            Vec3 u, v;
+            const Vec3 w = normalize(sun.direction);
+            basis(w, u, v);
+            out.direction =
+                normalize(u * (sinT * std::cos(phi)) + v * (sinT * std::sin(phi)) + w * cosT);
+            out.pdf = pick / (2.0f * kPi * (1.0f - cosMax));
+            out.radiance = sun.radiance;
+            return true;
+        }
+        Vec3 dir, rad;
+        float pdf;
+        if (!hdri()->sample(rng, dir, rad, pdf))
+            return false;
+        out.direction = dir;
+        out.pdf = pick * pdf;
+        out.radiance = rad * skyIntensity;
+        return true;
+    }
     const Light& l = m_lights[idx];
 
     if (l.isSphere) {
@@ -394,7 +452,7 @@ float Scene::lightPdf(const Vec3& from, const Vec3& hitPoint, const Vec3& hitNor
                       int light) const {
     if (light < 0 || light >= static_cast<int>(m_lights.size()))
         return 0.0f;
-    const float pick = 1.0f / static_cast<float>(m_lights.size());
+    const float pick = 1.0f / static_cast<float>(lightCount());
     const Light& l = m_lights[light];
     if (l.isSphere) {
         const Sphere& s = m_spheres[l.index];
