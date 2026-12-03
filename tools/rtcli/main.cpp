@@ -8,6 +8,7 @@
 #include "raytracer/renderer.h"
 #include "raytracer/scene_io.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -18,6 +19,7 @@
 int main(int argc, char** argv) {
     bool denoise = false, nee = true;
     rt::ScenePreset preset = rt::ScenePreset::Showcase;
+    float fogDensity = 0.0f, fogG = 0.0f;
     const char* objPath = nullptr;
     const char* gltfPath = nullptr;
     const char* loadPath = nullptr;
@@ -63,6 +65,10 @@ int main(int argc, char** argv) {
             savePath = argv[++i];
         else if (i > 0 && std::strcmp(argv[i], "--gltf") == 0 && i + 1 < argc)
             gltfPath = argv[++i];
+        else if (i > 0 && std::strcmp(argv[i], "--fog") == 0 && i + 1 < argc)
+            fogDensity = static_cast<float>(std::atof(argv[++i]));
+        else if (i > 0 && std::strcmp(argv[i], "--fog-g") == 0 && i + 1 < argc)
+            fogG = static_cast<float>(std::atof(argv[++i]));
         else if (i > 0 && std::strcmp(argv[i], "--obj") == 0 && i + 1 < argc)
             objPath = argv[++i];
         else
@@ -119,6 +125,10 @@ int main(int argc, char** argv) {
         for (const std::string& w : r.warnings)
             std::fprintf(stderr, "warning: %s\n", w.c_str());
         scene->build();
+    }
+    if (fogDensity > 0.0f) { // a fog bank over the whole ground area
+        scene->medium.sigmaT = fogDensity;
+        scene->medium.anisotropy = std::max(-0.95f, std::min(0.95f, fogG));
     }
     if (sunElevation >= 0.0f) {
         const float e = sunElevation * 3.14159265f / 180.0f, az = 0.7f;

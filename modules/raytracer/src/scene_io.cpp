@@ -158,6 +158,16 @@ std::string sceneToJson(const Scene& scene, const Camera* camera) {
         root.set("hdri", h);
     }
 
+    if (scene.medium.enabled()) {
+        Json m = Json::object();
+        m.set("boxMin", vec(scene.medium.boxMin));
+        m.set("boxMax", vec(scene.medium.boxMax));
+        m.set("sigmaT", scene.medium.sigmaT);
+        m.set("albedo", vec(scene.medium.albedo));
+        m.set("anisotropy", scene.medium.anisotropy);
+        root.set("medium", m);
+    }
+
     Json textures = Json::array();
     for (const Texture& t : scene.textures()) {
         Json j = Json::object();
@@ -273,6 +283,23 @@ SceneLoadResult sceneFromJson(const std::string& text, const std::string& baseDi
         }
         if (dot(scene->sun.direction, scene->sun.direction) < 1e-12f)
             return bad("$.sun.direction", "must not be the zero vector");
+    }
+
+    if (root.has("medium")) {
+        const Json& m = root.get("medium");
+        if (!m.isObject())
+            return bad("$.medium", "expected an object");
+        Medium& md = scene->medium;
+        if (!r.optVec3(m, "boxMin", "$.medium", md.boxMin) ||
+            !r.optVec3(m, "boxMax", "$.medium", md.boxMax) ||
+            !r.optVec3(m, "albedo", "$.medium", md.albedo, 0, 1) ||
+            !r.optNumber(m, "sigmaT", "$.medium", md.sigmaT, 0, 1e4f) ||
+            !r.optNumber(m, "anisotropy", "$.medium", md.anisotropy, -0.99f, 0.99f)) {
+            result.error = r.err;
+            return result;
+        }
+        if (!(md.boxMax.x > md.boxMin.x && md.boxMax.y > md.boxMin.y && md.boxMax.z > md.boxMin.z))
+            return bad("$.medium", "boxMax must be greater than boxMin on every axis");
     }
 
     const Json& textures = root.get("textures");

@@ -77,3 +77,22 @@ TEST_CASE("an edited copy of a scene rebuilds without touching the original") {
     const Ray ray{copy.spheres()[0].center + Vec3{0, 0, 10}, Vec3{0, 0, -1}};
     CHECK(copy.intersect(ray, 1e-3f, 1e9f, h));
 }
+
+TEST_CASE("fog survives a save/load round trip and bad fog is rejected") {
+    Scene s;
+    s.addMaterial({});
+    s.medium.sigmaT = 0.25f;
+    s.medium.anisotropy = -0.4f;
+    s.build();
+    SceneLoadResult r = sceneFromJson(sceneToJson(s));
+    REQUIRE_MESSAGE(r.ok, r.error);
+    CHECK(r.scene->medium.enabled());
+    CHECK(r.scene->medium.sigmaT == doctest::Approx(0.25f));
+    CHECK(r.scene->medium.anisotropy == doctest::Approx(-0.4f));
+    const char* head =
+        R"({"format":"aifun-scene","version":1,"materials":[{"type":"lambertian"}],"medium":)";
+    CHECK_FALSE(sceneFromJson(std::string(head) + R"({"sigmaT":-1}})").ok);
+    CHECK_FALSE(sceneFromJson(std::string(head) + R"({"sigmaT":1,"anisotropy":1.5}})").ok);
+    CHECK_FALSE(
+        sceneFromJson(std::string(head) + R"({"sigmaT":1,"boxMin":[1,1,1],"boxMax":[0,0,0]}})").ok);
+}

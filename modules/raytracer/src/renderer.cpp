@@ -160,6 +160,32 @@ float schlick(float cosine, float ior) {
     r0 *= r0;
     return r0 + (1.0f - r0) * std::pow(1.0f - cosine, 5.0f);
 }
+
+// Henyey-Greenstein phase function (a solid-angle pdf); cosTheta is between the direction the light
+// was travelling and the direction it scatters into, so g > 0 favours going straight on.
+float hgPhase(float cosTheta, float g) {
+    const float denom = 1.0f + g * g - 2.0f * g * cosTheta;
+    return (1.0f - g * g) / (4.0f * 3.14159265f * denom * std::sqrt(std::max(denom, 1e-6f)));
+}
+
+// Samples a scattered direction around the travel direction `w`.
+Vec3 hgSample(const Vec3& w, float g, Rng& rng) {
+    float cosT;
+    const float u1 = rng.nextFloat(), u2 = rng.nextFloat();
+    if (std::fabs(g) < 1e-3f) {
+        cosT = 1.0f - 2.0f * u1;
+    } else {
+        const float sq = (1.0f - g * g) / (1.0f - g + 2.0f * g * u1);
+        cosT = (1.0f + g * g - sq * sq) / (2.0f * g);
+    }
+    cosT = std::max(-1.0f, std::min(1.0f, cosT));
+    const float sinT = std::sqrt(std::max(0.0f, 1.0f - cosT * cosT));
+    const float phi = 6.2831853f * u2;
+    const Vec3 a = std::fabs(w.x) > 0.9f ? Vec3{0, 1, 0} : Vec3{1, 0, 0};
+    const Vec3 v = normalize(cross(w, a));
+    const Vec3 u = cross(v, w);
+    return normalize(u * (sinT * std::cos(phi)) + v * (sinT * std::sin(phi)) + w * cosT);
+}
 } // namespace
 
 Vec3 Renderer::trace(const Scene& scene, Ray ray, int maxDepth, bool nee, Rng& rng,
@@ -175,7 +201,61 @@ Vec3 Renderer::trace(const Scene& scene, Ray ray, int maxDepth, bool nee, Rng& r
 
     for (int depth = 0; depth < maxDepth; ++depth) {
         Hit hit;
-        if (!scene.intersect(ray, 1e-3f, 1e30f, hit)) {
+        const bool found = scene.intersect(ray, 1e-3f, 1e30f, hit);
+
+        // Participating medium: sample a free-flight distance; if it ends before the next surface
+        // the light scatters inside the medium. (Surviving the flight needs no weight: the
+        // transmittance cancels against the probability of getting that far.)
+        if (scene.medium.enabled()) {
+            float m0, m1;
+            if (scene.medium.overlap(ray, 0.0f, found ? hit.t : 1e30f, m0, m1)) {
+                const float d = -std::log(1.0f - rng.nextFloat()) / scene.medium.sigmaT;
+                if (d < m1 - m0) {
+                    const Vec3 p = ray.at(m0 + d);
+                    if (depth == 0) {
+                        first.albedo = {1, 1, 1};
+                        first.normal = {0, 0, 0}; // not filtered by the denoiser
+                        first.depth = m0 + d;
+                    }
+                    throughput = throughput * scene.medium.albedo;
+                    const float g = scene.medium.anisotropy;
+                    if (nee) {
+                        LightSample ls;
+                        if (scene.sampleLight(p, rng, ls) && ls.pdf > 0.0f) {
+                            Hit sh;
+                            const bool visible =
+                                ls.environment
+                                    ? !scene.intersect({p, ls.direction}, 1e-3f, 1e30f, sh)
+                                : ls.distance < 1e29f
+                                    ? !scene.intersect({p, ls.direction}, 1e-3f,
+                                                       ls.distance * 0.999f, sh)
+                                    : (scene.intersect({p, ls.direction}, 1e-3f, 1e30f, sh) &&
+                                       sh.light == ls.light);
+                            if (visible) {
+                                const float phase = hgPhase(dot(ray.direction, ls.direction), g);
+                                const float pl2 = ls.pdf * ls.pdf;
+                                const float w = pl2 / (pl2 + phase * phase);
+                                const float T = scene.medium.transmittance(
+                                    {p, ls.direction}, std::min(ls.distance, 1e29f));
+                                radiance += throughput * ls.radiance * (phase * w * T / ls.pdf);
+                            }
+                        }
+                    }
+                    const Vec3 dir = hgSample(ray.direction, g, rng);
+                    if (nee) {
+                        prevDiffuse = true;
+                        prevBsdfPdf = hgPhase(dot(ray.direction, dir), g);
+                        prevOrigin = p;
+                    } else {
+                        prevDiffuse = false;
+                    }
+                    ray = {p, dir};
+                    continue;
+                }
+            }
+        }
+
+        if (!found) {
             if (depth == 0) {
                 first.albedo = {1, 1, 1};
                 first.normal = -ray.direction;
@@ -233,8 +313,13 @@ Vec3 Renderer::trace(const Scene& scene, Ray ray, int maxDepth, bool nee, Rng& r
                             const float pb = cosS * kInvPi;
                             const float pl2 = ls.pdf * ls.pdf;
                             const float w = pl2 / (pl2 + pb * pb);
-                            radiance +=
-                                throughput * albedo * ls.radiance * (cosS * kInvPi * w / ls.pdf);
+                            const float T =
+                                scene.medium.enabled()
+                                    ? scene.medium.transmittance({hit.point, ls.direction},
+                                                                 std::min(ls.distance, 1e29f))
+                                    : 1.0f;
+                            radiance += throughput * albedo * ls.radiance *
+                                        (cosS * kInvPi * w * T / ls.pdf);
                         }
                     }
                 }

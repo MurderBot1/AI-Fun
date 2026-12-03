@@ -69,6 +69,24 @@ struct LightSample {
     bool environment = false; // sun or HDRI: the shadow ray must escape the scene entirely
 };
 
+// A homogeneous participating medium (fog / haze / smoke) filling an axis-aligned box. Light is
+// scattered with a Henyey-Greenstein phase function; the box makes it possible to see the sky and
+// sun beyond the fog (an infinite medium would extinguish everything). Disabled when sigmaT is 0.
+struct Medium {
+    Vec3 boxMin{-20, 0, -20}, boxMax{20, 6, 20};
+    float sigmaT = 0.0f;     // extinction coefficient (per unit length)
+    Vec3 albedo{1, 1, 1};    // fraction of extinguished light that is scattered (rest is absorbed)
+    float anisotropy = 0.0f; // Henyey-Greenstein g in (-1, 1): >0 forward, <0 backward scattering
+
+    bool enabled() const {
+        return sigmaT > 0.0f && boxMax.x > boxMin.x && boxMax.y > boxMin.y && boxMax.z > boxMin.z;
+    }
+    // Part of the ray (within [tMin, tMax]) that lies inside the box.
+    bool overlap(const Ray& ray, float tMin, float tMax, float& t0, float& t1) const;
+    // Fraction of light surviving `distance` along the ray: exp(-sigmaT * length inside the box).
+    float transmittance(const Ray& ray, float distance) const;
+};
+
 class Scene {
   public:
     int addMaterial(const Material& m);
@@ -120,6 +138,8 @@ class Scene {
 
     const Material& material(int index) const { return m_materials[index]; }
     size_t primitiveCount() const { return m_spheres.size() + m_triangles.size(); }
+
+    Medium medium;
 
     Vec3 skyTop{0.45f, 0.65f, 1.0f};
     Vec3 skyBottom{1.0f, 1.0f, 1.0f};

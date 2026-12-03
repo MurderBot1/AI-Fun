@@ -158,6 +158,34 @@ float bsdfWeight(float bsdfPdf, float lightPdf) {
 }
 } // namespace
 
+bool Medium::overlap(const Ray& ray, float tMin, float tMax, float& t0, float& t1) const {
+    t0 = tMin;
+    t1 = tMax;
+    for (int a = 0; a < 3; ++a) {
+        const float o = ray.origin[a], d = ray.direction[a];
+        if (std::fabs(d) < 1e-12f) {
+            if (o < boxMin[a] || o > boxMax[a])
+                return false;
+            continue;
+        }
+        float near = (boxMin[a] - o) / d, far = (boxMax[a] - o) / d;
+        if (near > far)
+            std::swap(near, far);
+        t0 = near > t0 ? near : t0;
+        t1 = far < t1 ? far : t1;
+        if (t1 <= t0)
+            return false;
+    }
+    return true;
+}
+
+float Medium::transmittance(const Ray& ray, float distance) const {
+    float t0, t1;
+    if (!enabled() || !overlap(ray, 0.0f, distance, t0, t1))
+        return 1.0f;
+    return std::exp(-sigmaT * (t1 - t0));
+}
+
 Vec3 Scene::environmentRadiance(const Vec3& dir, float bsdfPdf) const {
     Vec3 out{0, 0, 0};
     const float pick = lightCount() > 0 ? 1.0f / static_cast<float>(lightCount()) : 0.0f;
