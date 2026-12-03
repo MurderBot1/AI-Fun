@@ -23,7 +23,9 @@ tests/              doctest unit tests + golden images (tests/golden)
    - Optional adaptive sampling retires pixels whose neighbourhood has converged.
 3. **Display path only**: variance-guided à-trous denoiser, then exposure, tone mapping
    (clamp/Reinhard/ACES) and bloom. The accumulated radiance buffer is never modified by these.
-4. **Camera** (`camera_rig.h`): orbit and free-fly rigs, bookmarks persisted to `bookmarks.txt`.
+4. **Importers**: Wavefront OBJ (`obj.h`) and glTF 2.0 .gltf/.glb (`gltf.h`: node hierarchy, triangle primitives,
+   base colour/metallic/roughness/emissive factors; textures are ignored). Both validate their input.
+5. **Camera** (`camera_rig.h`): orbit and free-fly rigs, bookmarks persisted to `bookmarks.txt`.
 
 ## Threading model
 The render thread owns the accumulation buffer. Scenes are immutable once handed to the renderer; the
