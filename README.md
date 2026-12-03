@@ -6,7 +6,7 @@ initialises a Vulkan instance when a Vulkan loader is available.
 ## Layout
 - `app/` – the executable: a Vulkan window that shows a live path-traced image with an ImGui control panel
 - `modules/<name>/include` (`.h`) and `modules/<name>/src` (`.cpp`), each with a `premake5.lua`
-  - `raytracer` – CPU path tracer (binned-SAH BVH with front-to-back traversal, adaptive per-pixel sampling, spheres/triangles, diffuse/metal/glass/emissive, thin-lens camera,
+  - `raytracer` – CPU path tracer (binned-SAH BVH with front-to-back traversal, adaptive per-pixel sampling, render stats, spheres/triangles, diffuse/metal/glass/emissive, thin-lens camera,
     progressive multi-threaded renderer, next-event estimation with MIS for sphere/triangle lights, variance-guided à-trous denoiser for the
     displayed frame, preset scenes: showcase / Cornell box / glass gallery, Wavefront OBJ loader, Reinhard/ACES tone mapping, exposure and bloom, procedural and image textures, sun + importance-sampled HDRI environment lighting). No GPU or window needed.
   - `glfw` – window wrapper around GLFW

@@ -449,3 +449,65 @@ TEST_CASE("Adaptive sampling works with the denoiser and keeps the image finite"
     }
     CHECK(sum > 0);
 }
+
+TEST_CASE("Render stats report timing, path counts and a falling noise estimate") {
+    Renderer r(32, 20, 2);
+    CHECK(r.stats().samples == 0);
+    CHECK(r.stats().totalPaths == 0);
+    r.setScene(litFloor(false));
+    r.setCamera(floorCamera());
+    for (int i = 0; i < 4; ++i)
+        r.step();
+    const RenderStats early = r.stats();
+    CHECK(early.samples == 4);
+    CHECK(early.totalPaths == uint64_t(4) * 32 * 20);
+    CHECK(early.renderSeconds > 0.0);
+    CHECK(early.lastPassMs > 0.0);
+    CHECK(early.pathsPerSecond > 0.0);
+    CHECK(early.pathsPerSecond ==
+          doctest::Approx(32.0 * 20.0 / (early.lastPassMs / 1000.0)).epsilon(1e-6));
+    for (int i = 0; i < 60; ++i)
+        r.step();
+    const RenderStats late = r.stats();
+    CHECK(late.samples == 64);
+    CHECK(late.renderSeconds > early.renderSeconds);
+    CHECK(late.totalPaths == uint64_t(64) * 32 * 20);
+    CHECK(early.noise > 0.0f);
+    // Noise falls like 1/sqrt(N): 16x the samples should be well under half the noise.
+    CHECK(late.noise < early.noise * 0.5f);
+
+    std::vector<float> history;
+    CHECK(r.noiseHistory(history) == 1);
+    REQUIRE(history.size() == 64);
+    CHECK(history.back() == doctest::Approx(late.noise));
+    CHECK(history[3] > history[63]);
+
+    // A restart clears everything.
+    Camera moved = floorCamera();
+    moved.position = {0, 4, 8};
+    r.setCamera(moved);
+    r.step();
+    CHECK(r.stats().samples == 1);
+    CHECK(r.stats().totalPaths == uint64_t(32) * 20);
+    r.noiseHistory(history);
+    CHECK(history.size() == 1);
+}
+
+TEST_CASE("Noise history is decimated so it never grows past its cap") {
+    Renderer r(2, 2, 1);
+    r.setScene(litFloor(false));
+    r.setCamera(floorCamera());
+    const int steps = 2600;
+    for (int i = 0; i < steps; ++i)
+        r.step();
+    std::vector<float> history;
+    const uint32_t stride = r.noiseHistory(history);
+    CHECK(history.size() <= Renderer::kMaxNoiseHistory);
+    CHECK(history.size() > Renderer::kMaxNoiseHistory / 2);
+    CHECK(stride >= 8);                  // 2600 passes needed at least three halvings
+    CHECK((stride & (stride - 1)) == 0); // power of two
+    // The last entry still describes (close to) the latest pass.
+    CHECK(history.back() == doctest::Approx(r.stats().noise).epsilon(0.5));
+    // Entries cover the whole run, not just its start.
+    CHECK(history.size() * stride >= uint32_t(steps) - stride);
+}

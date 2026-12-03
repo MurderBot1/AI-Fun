@@ -11,6 +11,7 @@
 #include "vulkan_backend/texture.h"
 
 #include <algorithm>
+#include <cfloat>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -280,6 +281,23 @@ int main(int argc, char** argv) {
                 cameraChanged = true;
             ImGui::TextDisabled("Right-drag: orbit   Wheel: zoom");
             ImGui::End();
+
+            {
+                const rt::RenderStats st = renderer.stats();
+                ImGui::SetNextWindowPos(ImVec2(12, 420), ImGuiCond_FirstUseEver);
+                ImGui::Begin("Render stats", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
+                ImGui::Text("%u samples in %.1f s", st.samples, st.renderSeconds);
+                ImGui::Text("%.1f ms/pass   %.2f Mpaths/s", st.lastPassMs, st.pathsPerSecond / 1e6);
+                ImGui::Text("Noise estimate: %.2f%%", st.noise * 100.0f);
+                std::vector<float> history;
+                const uint32_t stride = renderer.noiseHistory(history);
+                if (history.size() > 1) {
+                    ImGui::PlotLines("##noise", history.data(), static_cast<int>(history.size()), 0,
+                                     "noise vs samples", 0.0f, FLT_MAX, ImVec2(240, 60));
+                    ImGui::TextDisabled("1 point = %u pass%s", stride, stride == 1 ? "" : "es");
+                }
+                ImGui::End();
+            }
 
             ImGui::SetNextWindowPos(ImVec2(12, 300), ImGuiCond_FirstUseEver);
             ImGui::Begin("Audio", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
