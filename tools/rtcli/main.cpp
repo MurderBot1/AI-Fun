@@ -1,9 +1,11 @@
 // Headless renderer: rtcli [--denoise] [--adaptive THRESHOLD] [--no-nee] [--scene
-// showcase|cornell|glass] [--obj model.obj] [width height samples output.ppm|png]
+// showcase|cornell|glass] [--obj model.obj] [--load scene.json] [--save scene.json] [width height
+// samples output.ppm|png]
 #include "raytracer/image_io.h"
 #include "raytracer/obj.h"
 #include "raytracer/presets.h"
 #include "raytracer/renderer.h"
+#include "raytracer/scene_io.h"
 
 #include <cmath>
 #include <cstdio>
@@ -16,6 +18,8 @@ int main(int argc, char** argv) {
     bool denoise = false, nee = true;
     rt::ScenePreset preset = rt::ScenePreset::Showcase;
     const char* objPath = nullptr;
+    const char* loadPath = nullptr;
+    const char* savePath = nullptr;
     float adaptive = 0.0f;
     rt::PostParams post;
     float sunElevation = -1.0f;
@@ -51,6 +55,10 @@ int main(int argc, char** argv) {
             hdrPath = argv[++i];
         else if (i > 0 && std::strcmp(argv[i], "--bloom") == 0 && i + 1 < argc)
             post.bloom = static_cast<float>(std::atof(argv[++i]));
+        else if (i > 0 && std::strcmp(argv[i], "--load") == 0 && i + 1 < argc)
+            loadPath = argv[++i];
+        else if (i > 0 && std::strcmp(argv[i], "--save") == 0 && i + 1 < argc)
+            savePath = argv[++i];
         else if (i > 0 && std::strcmp(argv[i], "--obj") == 0 && i + 1 < argc)
             objPath = argv[++i];
         else
@@ -71,6 +79,19 @@ int main(int argc, char** argv) {
     renderer.setDirectLighting(nee);
     renderer.setDenoise(denoise);
     auto scene = rt::makePresetScene(preset);
+    rt::Camera camera = rt::presetCamera(preset).toCamera();
+    if (loadPath) { // a saved scene replaces the preset (and its camera, if it stored one)
+        const rt::SceneLoadResult lr = rt::loadSceneFile(loadPath);
+        if (!lr.ok) {
+            std::fprintf(stderr, "cannot load %s: %s\n", loadPath, lr.error.c_str());
+            return 1;
+        }
+        for (const std::string& w : lr.warnings)
+            std::fprintf(stderr, "warning: %s\n", w.c_str());
+        scene = lr.scene;
+        if (lr.hasCamera)
+            camera = lr.camera;
+    }
     if (objPath) { // drop the model (2 units tall, centred) into the scene
         rt::Material m;
         m.albedo = {0.75f, 0.7f, 0.65f};
@@ -98,12 +119,17 @@ int main(int argc, char** argv) {
             return 1;
         }
         scene->setHdri(hdri);
+        scene->hdriPath = hdrPath;
+    }
+    if (savePath && !rt::saveSceneFile(savePath, *scene, &camera)) {
+        std::fprintf(stderr, "cannot write %s\n", savePath);
+        return 1;
     }
     if (adaptive > 0.0f)
         renderer.setAdaptive(true, adaptive);
     renderer.setPost(post);
     renderer.setScene(scene);
-    renderer.setCamera(rt::presetCamera(preset).toCamera());
+    renderer.setCamera(camera);
     int taken = 0;
     for (int i = 0; i < samples; ++i, ++taken)
         if (!renderer.step())
