@@ -36,7 +36,7 @@ Linux needs `libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev`.
 ## CI
 - `format.yml` – clang-format check
 - `build.yml` – Linux / macOS / Windows builds + unit tests + rtcli smoke render + informational `rtbench --quick` in the job summary
-- `release.yml` – push to `dev` or `dev/**` publishes a GitHub release with binaries, then runs the Linux build
+- `release.yml` – push to `dev` or `dev/**` publishes a GitHub release with binaries and a `SHA256SUMS.txt` (verify with `sha256sum -c SHA256SUMS.txt`), then runs the Linux build
   under Xvfb with software Vulkan (lavapipe), records it with ffmpeg and attaches `demo.mp4`/`demo.gif` to the release
 
 The app takes `--demo` (bakes a smooth, fully converged camera sweep, then plays it back in real time), `--demo-samples/-fps/-duration/-sweep/-pingpong`, `--size WxH` and `--seconds N`.
