@@ -110,3 +110,50 @@ TEST_CASE("Quad adds two triangles") {
     CHECK(s.intersect({{0.9f, 0.1f, 1}, {0, 0, -1}}, 1e-3f, 10.0f, h));
     CHECK(s.intersect({{0.1f, 0.9f, 1}, {0, 0, -1}}, 1e-3f, 10.0f, h));
 }
+
+TEST_CASE("addBox builds a closed box with outward normals") {
+    Scene s;
+    const int m = s.addMaterial({});
+    s.addBox({-1, 0, -2}, {1, 2, 2}, m);
+    s.build();
+    CHECK(s.primitiveCount() == 12);
+    // Rays from outside towards the centre hit the facing side with a normal pointing back at us.
+    struct Case {
+        Vec3 origin, dir;
+    };
+    const Case cases[] = {{{-5, 1, 0}, {1, 0, 0}}, {{5, 1, 0}, {-1, 0, 0}},
+                          {{0, -5, 0}, {0, 1, 0}}, {{0, 5, 0}, {0, -1, 0}},
+                          {{0, 1, -9}, {0, 0, 1}}, {{0, 1, 9}, {0, 0, -1}}};
+    for (const auto& c : cases) {
+        Hit h;
+        REQUIRE(s.intersect({c.origin, c.dir}, 1e-3f, 1e30f, h));
+        CHECK(h.frontFace);
+        CHECK(dot(h.normal, c.dir) == doctest::Approx(-1.0f));
+    }
+    // From inside every face is seen from behind.
+    Hit h;
+    REQUIRE(s.intersect({{0, 1, 0}, {1, 0, 0}}, 1e-3f, 1e30f, h));
+    CHECK_FALSE(h.frontFace);
+    // Rotating by 90 degrees swaps the x and z extents.
+    Scene r;
+    r.addBox({-1, 0, -2}, {1, 2, 2}, r.addMaterial({}), 90.0f);
+    r.build();
+    REQUIRE(r.intersect({{-9, 1, 0}, {1, 0, 0}}, 1e-3f, 1e30f, h));
+    CHECK(h.point.x == doctest::Approx(-2.0f).epsilon(1e-3));
+}
+
+TEST_CASE("addPlane faces along the given normal") {
+    Scene s;
+    s.addPlane({0, 1, 0}, {0, 1, 0}, s.addMaterial({}));
+    s.build();
+    Hit h;
+    REQUIRE(s.intersect({{3, 5, -2}, {0, -1, 0}}, 1e-3f, 1e30f, h));
+    CHECK(h.frontFace);
+    CHECK(h.point.y == doctest::Approx(1.0f));
+    CHECK(h.normal.y == doctest::Approx(1.0f));
+    Scene w; // an arbitrary orientation too
+    w.addPlane({0, 0, -4}, {0, 0, 1}, w.addMaterial({}));
+    w.build();
+    REQUIRE(w.intersect({{1, 1, 5}, {0, 0, -1}}, 1e-3f, 1e30f, h));
+    CHECK(h.frontFace);
+}

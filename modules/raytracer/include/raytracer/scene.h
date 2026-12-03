@@ -53,6 +53,12 @@ class Scene {
     // Two triangles; corners given in order around the quad.
     void addQuad(Vec3 a, Vec3 b, Vec3 c, Vec3 d, int material);
 
+    // Axis-aligned box from `min` to `max`, rotated by `yawDegrees` around its own vertical axis.
+    // Built from 12 triangles with outward-facing normals.
+    void addBox(Vec3 min, Vec3 max, int material, float yawDegrees = 0.0f);
+    // Large flat square centred on `point`, facing along `normal` (a "plane" for floors and walls).
+    void addPlane(Vec3 point, Vec3 normal, int material, float halfSize = 1000.0f);
+
     // Must be called after the last add*() and before intersect().
     void build();
 
