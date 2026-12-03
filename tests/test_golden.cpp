@@ -67,6 +67,7 @@ void checkGolden(rt::ScenePreset preset) {
     // compiler differences change which random paths diverge), yet it still catches real changes
     // in lighting, geometry, materials or colour.
     constexpr int kB = 4, bw = kW / kB, bh = kH / kB + (kH % kB ? 1 : 0);
+    std::vector<double> blockDiff;
     double sum = 0.0, worst = 0.0;
     for (int by = 0; by < bh; ++by)
         for (int bx = 0; bx < bw; ++bx)
@@ -80,11 +81,19 @@ void checkGolden(rt::ScenePreset preset) {
                     }
                 const double d = std::fabs(a - b) / n;
                 sum += d;
+                if (c == 1)
+                    blockDiff.push_back(std::round(a / n - b / n));
                 worst = std::max(worst, d);
             }
     const double mae = sum / (bw * bh * 3.0);
     std::fprintf(stderr, "golden %s: block mean abs error %.2f, worst block %.1f (of 255)\n",
                  rt::presetId(preset), mae, worst);
+    if (mae >= 6.0 ||
+        worst >= 40.0) { // diagnostics for other platforms: signed green diff per block
+        std::fprintf(stderr, "signed green block differences (got - golden), %d per row:\n", bw);
+        for (size_t i = 0; i < blockDiff.size(); ++i)
+            std::fprintf(stderr, "%5.0f%s", blockDiff[i], (i + 1) % bw == 0 ? "\n" : "");
+    }
     INFO("block mean abs error " << mae << ", worst block " << worst);
     CHECK(mae < 6.0);
     CHECK(worst < 40.0);
