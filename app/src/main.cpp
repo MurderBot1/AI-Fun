@@ -131,6 +131,7 @@ int main(int argc, char** argv) {
         std::string sceneStatus;
         int screenshotCount = 0;
         std::string lastShot;
+        bool chimeWhenDone = false, wasFinished = false;
         bool directLighting = true;
         bool denoise = false;
         bool adaptive = false;
@@ -297,6 +298,16 @@ int main(int argc, char** argv) {
                 }
                 if (sunChanged)
                     rebuildScene();
+            }
+            ImGui::Checkbox("Chime when finished", &chimeWhenDone);
+            {
+                // "Finished" = the sample limit was reached or every pixel converged.
+                const bool finished = (sampleLimit > 0 && renderer.sampleCount() >=
+                                                              static_cast<uint32_t>(sampleLimit)) ||
+                                      (adaptive && renderer.convergedFraction() >= 1.0f);
+                if (finished && !wasFinished && chimeWhenDone && !options.demo)
+                    audio.playChime();
+                wasFinished = finished;
             }
             if (ImGui::Checkbox("Next-event estimation", &directLighting))
                 renderer.setDirectLighting(directLighting);

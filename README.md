@@ -12,7 +12,7 @@ initialises a Vulkan instance when a Vulkan loader is available.
   - `glfw` – window wrapper around GLFW
   - `vulkan` – Vulkan backend (instance/device/swapchain/frame loop, texture upload; loaded with volk)
   - `ui` – Dear ImGui on top of GLFW + the Vulkan backend
-  - `audio` – miniaudio engine wrapper (volume, test tone, file playback); degrades to a no-op without a device
+  - `audio` – miniaudio engine wrapper (volume, test tone, file playback, synthesised "render finished" chime); degrades to a no-op without a device
 - `tools/rtbench` – micro benchmarks (BVH build, rays/s, samples/s per preset); `--quick` for CI
 - `tools/rtcli` – headless renderer that writes a PPM: `rtcli [--denoise] [--adaptive THRESHOLD] [--no-nee] [--scene showcase|cornell|glass] [--tonemap clamp|reinhard|aces] [--bloom N] [--sun ELEV_DEG] [--hdr map.hdr] [--obj model.obj] [--load scene.json] [--save scene.json] [width height samples out.ppm]`
 - `tests/` – doctest unit tests (math, BVH vs brute force, renderer determinism, audio/Vulkan failure paths)
