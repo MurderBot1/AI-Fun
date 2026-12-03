@@ -7,6 +7,7 @@
 #include "raytracer/orbit_camera.h"
 #include "raytracer/presets.h"
 #include "raytracer/renderer.h"
+#include "raytracer/scene_io.h"
 #include "ui/layer.h"
 #include "vulkan_backend/backend.h"
 #include "vulkan_backend/texture.h"
@@ -100,6 +101,8 @@ int main(int argc, char** argv) {
         bool sunOn = false;
         float sunElevation = 40.0f, sunAzimuth = 40.0f, sunIntensity = 30.0f;
         // Scenes are shared with the render thread, so changes go in as a freshly built scene.
+        std::shared_ptr<rt::Scene> currentScene = rt::makeDemoScene();
+        renderer.setScene(currentScene);
         auto rebuildScene = [&] {
             auto scene = rt::makePresetScene(static_cast<rt::ScenePreset>(presetIndex));
             if (sunOn) {
@@ -110,8 +113,22 @@ int main(int argc, char** argv) {
                 scene->sun.radiance = rt::Vec3{1.0f, 0.95f, 0.85f} * sunIntensity;
                 scene->sun.angularRadius = 0.05f;
             }
+            currentScene = scene;
             renderer.setScene(scene);
         };
+        // Edits go into a private copy that is rebuilt and swapped in (the render thread keeps the
+        // old one).
+        auto editScene = [&](auto&& edit) {
+            if (!currentScene)
+                return;
+            auto copy = std::make_shared<rt::Scene>(*currentScene);
+            edit(*copy);
+            copy->build();
+            currentScene = copy;
+            renderer.setScene(copy);
+        };
+        int selectedSphere = 0, selectedMaterial = 0;
+        std::string sceneStatus;
         int screenshotCount = 0;
         std::string lastShot;
         bool directLighting = true;
@@ -376,6 +393,89 @@ int main(int argc, char** argv) {
                     ImGui::PlotLines("##noise", history.data(), static_cast<int>(history.size()), 0,
                                      "noise vs samples", 0.0f, FLT_MAX, ImVec2(240, 60));
                     ImGui::TextDisabled("1 point = %u pass%s", stride, stride == 1 ? "" : "es");
+                }
+                ImGui::End();
+            }
+
+            if (!options.demo) {
+                ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - 12.0f, 420.0f),
+                                        ImGuiCond_FirstUseEver, ImVec2(1.0f, 0.0f));
+                ImGui::Begin("Scene editor", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
+                if (ImGui::Button("Save scene")) {
+                    sceneStatus =
+                        currentScene && rt::saveSceneFile("scene.json", *currentScene, nullptr)
+                            ? "Saved scene.json"
+                            : "Could not save scene.json";
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Load scene")) {
+                    const rt::SceneLoadResult lr = rt::loadSceneFile("scene.json");
+                    if (lr.ok) {
+                        currentScene = lr.scene;
+                        renderer.setScene(lr.scene);
+                        if (lr.hasCamera) {
+                            applyCamera(lr.camera);
+                            cameraChanged = true;
+                        }
+                        selectedSphere = selectedMaterial = 0;
+                        sceneStatus =
+                            "Loaded scene.json" +
+                            (lr.warnings.empty() ? std::string() : " (" + lr.warnings[0] + ")");
+                    } else {
+                        sceneStatus = "Load failed: " + lr.error;
+                    }
+                }
+                if (!sceneStatus.empty())
+                    ImGui::TextDisabled("%s", sceneStatus.c_str());
+                if (currentScene) {
+                    const auto& spheres = currentScene->spheres();
+                    const auto& mats = currentScene->materials();
+                    if (ImGui::CollapsingHeader("Spheres")) {
+                        if (!spheres.empty()) {
+                            selectedSphere = std::min<int>(selectedSphere, (int)spheres.size() - 1);
+                            ImGui::SliderInt("Sphere", &selectedSphere, 0, (int)spheres.size() - 1);
+                            rt::Sphere sp = spheres[selectedSphere];
+                            bool ch = ImGui::DragFloat3("Centre", &sp.center.x, 0.02f);
+                            ch |= ImGui::DragFloat("Radius", &sp.radius, 0.01f, 0.01f, 100.0f);
+                            ch |= ImGui::SliderInt("Material##sphere", &sp.material, 0,
+                                                   (int)mats.size() - 1);
+                            if (ch)
+                                editScene(
+                                    [&](rt::Scene& sc) { sc.editSpheres()[selectedSphere] = sp; });
+                            if (ImGui::Button("Delete sphere")) {
+                                editScene([&](rt::Scene& sc) {
+                                    sc.editSpheres().erase(sc.editSpheres().begin() +
+                                                           selectedSphere);
+                                });
+                                cameraChanged = true;
+                            }
+                            ImGui::SameLine();
+                        }
+                        if (ImGui::Button("Add sphere")) {
+                            editScene([&](rt::Scene& sc) {
+                                sc.addSphere({{0.0f, 1.0f, 0.0f}, 0.5f, 0});
+                            });
+                            selectedSphere = (int)currentScene->spheres().size() - 1;
+                        }
+                    }
+                    if (ImGui::CollapsingHeader("Materials") && !mats.empty()) {
+                        selectedMaterial = std::min<int>(selectedMaterial, (int)mats.size() - 1);
+                        ImGui::SliderInt("Material", &selectedMaterial, 0, (int)mats.size() - 1);
+                        rt::Material m = mats[selectedMaterial];
+                        int type = static_cast<int>(m.type);
+                        bool ch = ImGui::Combo("Type", &type,
+                                               "Lambertian\0Metal\0Dielectric\0Emissive\0");
+                        m.type = static_cast<rt::MaterialType>(type);
+                        ch |= ImGui::ColorEdit3("Albedo", &m.albedo.x);
+                        ch |= ImGui::SliderFloat("Roughness", &m.roughness, 0.0f, 1.0f);
+                        ch |= ImGui::SliderFloat("IOR", &m.ior, 1.0f, 3.0f);
+                        ch |=
+                            ImGui::ColorEdit3("Emission", &m.emission.x,
+                                              ImGuiColorEditFlags_HDR | ImGuiColorEditFlags_Float);
+                        if (ch)
+                            editScene(
+                                [&](rt::Scene& sc) { sc.editMaterials()[selectedMaterial] = m; });
+                    }
                 }
                 ImGui::End();
             }
