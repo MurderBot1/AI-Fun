@@ -18,6 +18,8 @@ initialises a Vulkan instance when a Vulkan loader is available.
 - `tests/` – doctest unit tests (math, BVH vs brute force, renderer determinism, audio/Vulkan failure paths)
 - `vendor/` – submodules: GLFW, Vulkan-Headers, volk, Dear ImGui, miniaudio, doctest
 
+Further reading: [architecture](docs/architecture.md), [scene file format](docs/scene-format.md).
+
 Adding a module: create `modules/<name>/{include,src,premake5.lua}`; it is picked up automatically.
 Link it from `app`/`tests` in the top-level `premake5.lua`.
 
