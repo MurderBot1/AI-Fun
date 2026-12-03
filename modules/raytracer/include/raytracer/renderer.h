@@ -2,6 +2,7 @@
 
 #include "raytracer/camera.h"
 #include "raytracer/denoise.h"
+#include "raytracer/post.h"
 #include "raytracer/scene.h"
 
 #include <atomic>
@@ -40,6 +41,8 @@ class Renderer {
     // or letting the sample count grow always recovers the raw image). Off by default.
     void setDenoise(bool enabled);
     void setDenoiseParams(const DenoiseParams& params);
+    // Tone mapping, exposure and bloom of the displayed frame (display-only, like the denoiser).
+    void setPost(const PostParams& params);
     // Stop accumulating once this many samples exist (0 = unlimited).
     void setSampleLimit(uint32_t limit);
 
@@ -64,6 +67,7 @@ class Renderer {
         bool directLighting = true;
         bool denoise = false;
         DenoiseParams denoiseParams;
+        PostParams post;
         uint32_t sampleLimit = 0;
     };
 
@@ -91,7 +95,7 @@ class Renderer {
     std::vector<Vec3> m_accum;
     std::vector<float> m_accumLumSq; // sum of squared sample luminance, for the noise estimate
     GuideBuffers m_guideAccum;       // first-hit albedo/normal/depth sums
-    std::vector<Vec3> m_scratchMean, m_scratchOut;
+    std::vector<Vec3> m_scratchMean, m_scratchOut, m_scratchShown;
     uint32_t m_samples = 0;
     uint32_t m_generation = 0;
 
