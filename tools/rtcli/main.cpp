@@ -1,5 +1,5 @@
-// Headless renderer: rtcli [--denoise] [--no-nee] [--scene showcase|cornell|glass] [--obj
-// model.obj] [width height samples output.ppm|png]
+// Headless renderer: rtcli [--denoise] [--adaptive THRESHOLD] [--no-nee] [--scene
+// showcase|cornell|glass] [--obj model.obj] [width height samples output.ppm|png]
 #include "raytracer/image_io.h"
 #include "raytracer/obj.h"
 #include "raytracer/presets.h"
@@ -16,6 +16,7 @@ int main(int argc, char** argv) {
     bool denoise = false, nee = true;
     rt::ScenePreset preset = rt::ScenePreset::Showcase;
     const char* objPath = nullptr;
+    float adaptive = 0.0f;
     rt::PostParams post;
     float sunElevation = -1.0f;
     const char* hdrPath = nullptr;
@@ -44,6 +45,8 @@ int main(int argc, char** argv) {
             }
         } else if (i > 0 && std::strcmp(argv[i], "--sun") == 0 && i + 1 < argc)
             sunElevation = static_cast<float>(std::atof(argv[++i]));
+        else if (i > 0 && std::strcmp(argv[i], "--adaptive") == 0 && i + 1 < argc)
+            adaptive = static_cast<float>(std::atof(argv[++i]));
         else if (i > 0 && std::strcmp(argv[i], "--hdr") == 0 && i + 1 < argc)
             hdrPath = argv[++i];
         else if (i > 0 && std::strcmp(argv[i], "--bloom") == 0 && i + 1 < argc)
@@ -96,11 +99,15 @@ int main(int argc, char** argv) {
         }
         scene->setHdri(hdri);
     }
+    if (adaptive > 0.0f)
+        renderer.setAdaptive(true, adaptive);
     renderer.setPost(post);
     renderer.setScene(scene);
     renderer.setCamera(rt::presetCamera(preset).toCamera());
-    for (int i = 0; i < samples; ++i)
-        renderer.step();
+    int taken = 0;
+    for (int i = 0; i < samples; ++i, ++taken)
+        if (!renderer.step())
+            break; // adaptive sampling: every pixel has converged
 
     std::vector<uint8_t> rgba;
     renderer.copyFrame(rgba);
@@ -109,6 +116,7 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "cannot write %s\n", path);
         return 1;
     }
-    std::printf("wrote %s (%dx%d, %d spp)\n", path, width, height, samples);
+    std::printf("wrote %s (%dx%d, %d spp%s)\n", path, width, height, taken,
+                taken < samples ? ", stopped early: all pixels converged" : "");
     return 0;
 }

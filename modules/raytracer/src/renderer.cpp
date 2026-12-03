@@ -64,6 +64,9 @@ Renderer::Renderer(int width, int height, int threads)
     const size_t n = static_cast<size_t>(m_width) * m_height;
     m_accum.assign(n, Vec3{});
     m_accumLumSq.assign(n, 0.0f);
+    m_pixelSamples.assign(n, 0);
+    m_retired.assign(n, 0);
+    m_publishedCounts.assign(n, 0);
     m_guideAccum.albedo.assign(n, Vec3{});
     m_guideAccum.normal.assign(n, Vec3{});
     m_guideAccum.depth.assign(n, 0.0f);
@@ -96,6 +99,23 @@ void Renderer::setDirectLighting(bool enabled) {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_pending.directLighting = enabled;
     m_dirty = true;
+}
+
+void Renderer::setAdaptive(bool enabled, float threshold, uint32_t minSamples) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_pending.adaptive = enabled;
+    m_pending.adaptiveThreshold = std::max(1e-4f, threshold);
+    m_pending.adaptiveMinSamples = std::max(2u, minSamples);
+    m_dirty = true;
+}
+
+size_t Renderer::copySampleCounts(std::vector<uint32_t>& counts) const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    counts = m_publishedCounts;
+    size_t active = 0;
+    for (uint32_t c : counts)
+        active += c < m_publishedSamples.load();
+    return counts.size() - active;
 }
 
 void Renderer::setDenoise(bool enabled) {
@@ -253,11 +273,16 @@ Vec3 Renderer::trace(const Scene& scene, Ray ray, int maxDepth, bool nee, Rng& r
 }
 
 void Renderer::renderRows(const Scene& scene, const Camera& camera, int maxDepth, bool nee,
-                          uint32_t sampleIndex, std::atomic<int>& nextRow) {
+                          std::atomic<int>& nextRow, std::atomic<uint32_t>& rendered) {
     const float aspect = static_cast<float>(m_width) / static_cast<float>(m_height);
     for (int y = nextRow++; y < m_height; y = nextRow++) {
         for (int x = 0; x < m_width; ++x) {
             const uint64_t pixel = static_cast<uint64_t>(y) * m_width + x;
+            if (m_retired[pixel])
+                continue;
+            // Seeded by the pixel's own sample number, so results do not depend on thread count or
+            // on which other pixels adaptive sampling has retired.
+            const uint32_t sampleIndex = m_pixelSamples[pixel];
             Rng rng(pixel * 0x9E3779B97F4A7C15ULL + sampleIndex, pixel);
             const float u = (x + rng.nextFloat()) / m_width;
             const float v = 1.0f - (y + rng.nextFloat()) / m_height; // image row 0 is the top
@@ -275,8 +300,51 @@ void Renderer::renderRows(const Scene& scene, const Camera& camera, int maxDepth
             m_accum[pixel] += c;
             const float lum = 0.2126f * c.x + 0.7152f * c.y + 0.0722f * c.z;
             m_accumLumSq[pixel] += lum * lum;
+            ++m_pixelSamples[pixel];
+            rendered.fetch_add(1, std::memory_order_relaxed);
         }
     }
+}
+
+// Decides which pixels stop being sampled. Runs single-threaded between sampling passes, so the
+// outcome depends only on the accumulated data (deterministic) and may look at neighbours.
+void Renderer::retireConvergedPixels() {
+    const size_t n = m_accum.size();
+    const uint32_t minSamples = m_active.adaptiveMinSamples;
+    // Relative standard error of each pixel's mean luminance, or +inf if it is too early to tell.
+    m_scratchError.assign(n, 1e30f);
+    for (size_t i = 0; i < n; ++i) {
+        const uint32_t cnt = m_pixelSamples[i];
+        if (cnt < minSamples)
+            continue;
+        const Vec3 sum = m_accum[i];
+        const float meanLum = (sum.x * 0.2126f + sum.y * 0.7152f + sum.z * 0.0722f) / cnt;
+        // A pixel that has seen no light at all has "zero variance" only because it has not
+        // found the light yet (rare-event paths); give it more samples before believing that.
+        if (maxComponent(sum) <= 0.0f && cnt < minSamples * 4)
+            continue;
+        const float var = std::max(0.0f, m_accumLumSq[i] / cnt - meanLum * meanLum);
+        const float stdErr = std::sqrt(var / static_cast<float>(cnt - 1));
+        m_scratchError[i] = stdErr / std::max(meanLum, 0.05f);
+    }
+    // A pixel only retires if its whole 3x3 neighbourhood is also converged: an unlucky pixel
+    // with a measured variance of zero next to noisy ones is not trusted.
+    for (int y = 0; y < m_height; ++y)
+        for (int x = 0; x < m_width; ++x) {
+            const size_t i = static_cast<size_t>(y) * m_width + x;
+            if (m_retired[i])
+                continue;
+            float worst = 0.0f;
+            for (int dy = -1; dy <= 1; ++dy)
+                for (int dx = -1; dx <= 1; ++dx) {
+                    const int xx = x + dx, yy = y + dy;
+                    if (xx < 0 || yy < 0 || xx >= m_width || yy >= m_height)
+                        continue;
+                    worst = std::max(worst, m_scratchError[static_cast<size_t>(yy) * m_width + xx]);
+                }
+            if (worst < m_active.adaptiveThreshold)
+                m_retired[i] = 1;
+        }
 }
 
 bool Renderer::step() {
@@ -295,6 +363,8 @@ bool Renderer::step() {
             m_dirty = false;
             std::fill(m_accum.begin(), m_accum.end(), Vec3{});
             std::fill(m_accumLumSq.begin(), m_accumLumSq.end(), 0.0f);
+            std::fill(m_pixelSamples.begin(), m_pixelSamples.end(), 0u);
+            std::fill(m_retired.begin(), m_retired.end(), uint8_t{0});
             std::fill(m_guideAccum.albedo.begin(), m_guideAccum.albedo.end(), Vec3{});
             std::fill(m_guideAccum.normal.begin(), m_guideAccum.normal.end(), Vec3{});
             std::fill(m_guideAccum.depth.begin(), m_guideAccum.depth.end(), 0.0f);
@@ -311,29 +381,37 @@ bool Renderer::step() {
     }
 
     std::atomic<int> nextRow{0};
+    std::atomic<uint32_t> rendered{0};
     const int workers = std::min(m_threads, m_height);
     std::vector<std::thread> pool;
     for (int i = 1; i < workers; ++i)
         pool.emplace_back([&] {
             renderRows(*m_active.scene, m_active.camera, m_active.maxDepth, m_active.directLighting,
-                       m_samples, nextRow);
+                       nextRow, rendered);
         });
     renderRows(*m_active.scene, m_active.camera, m_active.maxDepth, m_active.directLighting,
-               m_samples, nextRow);
+               nextRow, rendered);
     for (auto& t : pool)
         t.join();
 
+    if (m_active.adaptive && rendered.load() == 0) { // every pixel has converged: nothing to do
+        if (republish && m_samples > 0)
+            publish();
+        return false;
+    }
+    if (m_active.adaptive)
+        retireConvergedPixels();
     ++m_samples;
     publish();
     return true;
 }
 
 void Renderer::publish() {
-    const float inv = 1.0f / static_cast<float>(m_samples);
     const size_t n = m_accum.size();
     m_scratchMean.resize(n);
-    for (size_t i = 0; i < n; ++i)
-        m_scratchMean[i] = m_accum[i] * inv;
+    for (size_t i = 0; i < n; ++i) // retired pixels have fewer samples than the rest
+        m_scratchMean[i] =
+            m_accum[i] * (1.0f / static_cast<float>(std::max(1u, m_pixelSamples[i])));
 
     const std::vector<Vec3>* shown = &m_scratchMean;
     if (m_active.denoise) {
@@ -343,15 +421,16 @@ void Renderer::publish() {
         g.depth.resize(n);
         g.variance.resize(n);
         for (size_t i = 0; i < n; ++i) {
+            const uint32_t cnt = std::max(1u, m_pixelSamples[i]);
+            const float inv = 1.0f / static_cast<float>(cnt);
             g.albedo[i] = m_guideAccum.albedo[i] * inv;
             g.depth[i] = m_guideAccum.depth[i] * inv;
             const Vec3 m = m_scratchMean[i];
             const float meanLum = 0.2126f * m.x + 0.7152f * m.y + 0.0722f * m.z;
             // Var(mean) = sample variance / N; needs at least two samples to mean anything.
-            g.variance[i] = m_samples > 1
-                                ? std::max(0.0f, m_accumLumSq[i] * inv - meanLum * meanLum) /
-                                      static_cast<float>(m_samples - 1)
-                                : 1e4f;
+            g.variance[i] = cnt > 1 ? std::max(0.0f, m_accumLumSq[i] * inv - meanLum * meanLum) /
+                                          static_cast<float>(cnt - 1)
+                                    : 1e4f;
             // Averaged normals shrink where samples disagree; a mostly-mirror pixel (or edge mix)
             // ends up short and is left unfiltered.
             const Vec3 nm = m_guideAccum.normal[i] * inv;
@@ -375,6 +454,11 @@ void Renderer::publish() {
         }
         m_frame[i * 4 + 3] = 255;
     }
+    m_publishedCounts = m_pixelSamples;
+    size_t retired = 0;
+    for (uint8_t r : m_retired)
+        retired += r;
+    m_convergedFraction = static_cast<float>(retired) / static_cast<float>(std::max<size_t>(1, n));
     m_publishedSamples = m_samples;
     m_publishedGeneration = m_generation;
 }
