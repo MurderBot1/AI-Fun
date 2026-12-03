@@ -61,6 +61,40 @@ int main(int argc, char** argv) {
     std::printf("intersect: %.2f Mrays/s (%u/%d hit)\n", rayCount / seconds(t0, t1) / 1e6, hits,
                 rayCount);
 
+    // Clustered scene: a dense mesh plus huge ground quads and sparse far-away spheres. A
+    // median-split BVH wastes a lot of work here; the SAH build does not.
+    {
+        rt::Scene clustered;
+        const int cm = clustered.addMaterial({});
+        addTerrain(clustered, terrainN / 2, cm);
+        clustered.addQuad({-500, -0.8f, -500}, {-500, -0.8f, 500}, {500, -0.8f, 500},
+                          {500, -0.8f, -500}, cm);
+        rt::Rng crng(7);
+        for (int i = 0; i < 400; ++i)
+            clustered.addSphere({{(crng.nextFloat() - 0.5f) * 800.0f, crng.nextFloat() * 6.0f,
+                                  (crng.nextFloat() - 0.5f) * 800.0f},
+                                 0.3f,
+                                 cm});
+        t0 = Clock::now();
+        clustered.build();
+        t1 = Clock::now();
+        std::printf("clustered bvh build (%zu prims): %.1f ms\n", clustered.primitiveCount(),
+                    seconds(t0, t1) * 1000.0);
+        const float ce = terrainN * 0.5f * 0.05f;
+        unsigned chits = 0;
+        t0 = Clock::now();
+        for (int i = 0; i < rayCount; ++i) {
+            const rt::Vec3 origin{rng.nextFloat() * ce, 3.0f, rng.nextFloat() * ce};
+            const rt::Vec3 dir = rt::normalize(
+                {rng.nextFloat() - 0.5f, -0.6f - rng.nextFloat(), rng.nextFloat() - 0.5f});
+            rt::Hit hit;
+            chits += clustered.intersect({origin, dir}, 1e-3f, 1e30f, hit);
+        }
+        t1 = Clock::now();
+        std::printf("clustered intersect: %.2f Mrays/s (%u/%d hit)\n",
+                    rayCount / seconds(t0, t1) / 1e6, chits, rayCount);
+    }
+
     for (int i = 0; i < rt::kScenePresetCount; ++i) {
         const rt::ScenePreset preset = static_cast<rt::ScenePreset>(i);
         rt::Renderer r(320, 180);
