@@ -34,3 +34,11 @@ TEST_CASE("Playing a missing file reports failure instead of crashing") {
     audio::Engine engine;
     CHECK_FALSE(engine.playFile("/definitely/not/a/real/file.wav"));
 }
+
+TEST_CASE("Chime is safe to trigger repeatedly with or without a device") {
+    audio::Engine engine;
+    const bool first = engine.playChime();
+    CHECK(engine.playChime() == first); // same answer every time; restarts instead of stacking
+    if (!engine.ok())
+        CHECK_FALSE(first);
+}

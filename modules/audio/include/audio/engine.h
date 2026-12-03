@@ -27,6 +27,10 @@ class Engine {
     void setTone(bool enabled, float frequencyHz = 440.0f, float amplitude = 0.2f);
     bool toneEnabled() const;
 
+    // A short synthesised two-note chime (no asset files needed), e.g. for "render finished".
+    // Restarts if already playing. Returns false when there is no audio device.
+    bool playChime();
+
   private:
     struct Impl;
     std::unique_ptr<Impl> m_impl;
