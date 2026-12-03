@@ -118,6 +118,17 @@ size_t Renderer::copySampleCounts(std::vector<uint32_t>& counts) const {
     return counts.size() - active;
 }
 
+RenderStats Renderer::stats() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_stats;
+}
+
+uint32_t Renderer::noiseHistory(std::vector<float>& history) const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    history = m_noiseHistory;
+    return m_noiseStride;
+}
+
 void Renderer::setDenoise(bool enabled) {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_pending.denoise = enabled;
@@ -370,6 +381,9 @@ bool Renderer::step() {
             std::fill(m_guideAccum.depth.begin(), m_guideAccum.depth.end(), 0.0f);
             m_samples = 0;
             ++m_generation;
+            m_stats = RenderStats{};
+            m_noiseHistory.clear();
+            m_noiseStride = 1;
         }
     }
     if (!m_active.scene)
@@ -380,6 +394,7 @@ bool Renderer::step() {
         return false;
     }
 
+    const auto passStart = std::chrono::steady_clock::now();
     std::atomic<int> nextRow{0};
     std::atomic<uint32_t> rendered{0};
     const int workers = std::min(m_threads, m_height);
@@ -394,6 +409,9 @@ bool Renderer::step() {
     for (auto& t : pool)
         t.join();
 
+    m_lastPassSeconds =
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - passStart).count();
+    m_lastPassPaths = rendered.load();
     if (m_active.adaptive && rendered.load() == 0) { // every pixel has converged: nothing to do
         if (republish && m_samples > 0)
             publish();
@@ -442,10 +460,39 @@ void Renderer::publish() {
         shown = &m_scratchOut;
     }
 
+    // Noise: mean relative standard error of luminance over the whole image.
+    double noiseSum = 0;
+    for (size_t i = 0; i < n; ++i) {
+        const uint32_t cnt = m_pixelSamples[i];
+        if (cnt < 2)
+            continue;
+        const Vec3 sum = m_accum[i];
+        const float meanLum = (sum.x * 0.2126f + sum.y * 0.7152f + sum.z * 0.0722f) / cnt;
+        const float var = std::max(0.0f, m_accumLumSq[i] / cnt - meanLum * meanLum);
+        noiseSum +=
+            std::min(1.0f, std::sqrt(var / static_cast<float>(cnt - 1)) / std::max(meanLum, 0.05f));
+    }
+    const float noise = static_cast<float>(noiseSum / static_cast<double>(std::max<size_t>(1, n)));
+
     m_scratchShown = *shown;
     applyPost(m_scratchShown, m_width, m_height, m_active.post);
 
     std::lock_guard<std::mutex> lock(m_mutex);
+    m_stats.samples = m_samples;
+    m_stats.renderSeconds += m_lastPassSeconds;
+    m_stats.lastPassMs = m_lastPassSeconds * 1000.0;
+    m_stats.totalPaths += m_lastPassPaths;
+    m_stats.pathsPerSecond = m_lastPassSeconds > 0 ? m_lastPassPaths / m_lastPassSeconds : 0.0;
+    m_stats.noise = noise;
+    if (m_samples % m_noiseStride == 0) {
+        m_noiseHistory.push_back(noise);
+        if (m_noiseHistory.size() > kMaxNoiseHistory) { // keep every other entry, double the stride
+            for (size_t i = 0; i < m_noiseHistory.size() / 2; ++i)
+                m_noiseHistory[i] = m_noiseHistory[i * 2 + 1];
+            m_noiseHistory.resize(m_noiseHistory.size() / 2);
+            m_noiseStride *= 2;
+        }
+    }
     for (size_t i = 0; i < n; ++i) {
         const Vec3 c = m_scratchShown[i];
         for (int ch = 0; ch < 3; ++ch) {

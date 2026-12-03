@@ -12,6 +12,7 @@
 #include "vulkan_backend/texture.h"
 
 #include <algorithm>
+#include <cfloat>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -359,10 +360,28 @@ int main(int argc, char** argv) {
             }
             ImGui::End();
 
-            // Secondary windows hug the right edge: the main panel on the left keeps growing and
-            // must never be overlapped by them.
-            ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - 12.0f, 12.0f), ImGuiCond_FirstUseEver,
-                                    ImVec2(1.0f, 0.0f));
+            {
+                const rt::RenderStats st = renderer.stats();
+                // Secondary windows hug the right edge: the main panel on the left keeps growing
+                // and must never be overlapped by them.
+                ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - 12.0f, 12.0f),
+                                        ImGuiCond_FirstUseEver, ImVec2(1.0f, 0.0f));
+                ImGui::Begin("Render stats", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
+                ImGui::Text("%u samples in %.1f s", st.samples, st.renderSeconds);
+                ImGui::Text("%.1f ms/pass   %.2f Mpaths/s", st.lastPassMs, st.pathsPerSecond / 1e6);
+                ImGui::Text("Noise estimate: %.2f%%", st.noise * 100.0f);
+                std::vector<float> history;
+                const uint32_t stride = renderer.noiseHistory(history);
+                if (history.size() > 1) {
+                    ImGui::PlotLines("##noise", history.data(), static_cast<int>(history.size()), 0,
+                                     "noise vs samples", 0.0f, FLT_MAX, ImVec2(240, 60));
+                    ImGui::TextDisabled("1 point = %u pass%s", stride, stride == 1 ? "" : "es");
+                }
+                ImGui::End();
+            }
+
+            ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - 12.0f, 240.0f),
+                                    ImGuiCond_FirstUseEver, ImVec2(1.0f, 0.0f));
             ImGui::Begin("Audio", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
             ImGui::Text("Device: %s", audio.ok() ? "ready" : "unavailable");
             if (ImGui::SliderFloat("Volume", &volume, 0.0f, 1.0f))
