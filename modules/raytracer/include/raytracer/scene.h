@@ -33,6 +33,16 @@ struct Hit {
     Vec3 normal; // always faces against the incoming ray
     bool frontFace = true;
     int material = 0;
+    int light = -1; // index into the scene's light list if the surface is an emitter, else -1
+};
+
+// A point sampled on a light, as seen from a shading point.
+struct LightSample {
+    Vec3 direction;     // unit vector from the shading point towards the light
+    float distance = 0; // distance to the sampled point (1e30 = "until it escapes")
+    float pdf = 0;      // solid-angle density, already including the light-selection probability
+    Vec3 radiance;      // emitted radiance
+    int light = -1;
 };
 
 class Scene {
@@ -49,6 +59,15 @@ class Scene {
     bool intersect(const Ray& ray, float tMin, float tMax, Hit& hit) const;
     // Brute-force reference used by the tests.
     bool intersectBruteForce(const Ray& ray, float tMin, float tMax, Hit& hit) const;
+
+    // Emissive spheres and triangles, collected by build(). Used for next-event estimation.
+    size_t lightCount() const { return m_lights.size(); }
+    // Picks a light uniformly and samples a direction towards it. False if there are no lights or
+    // the point cannot see any part of the chosen one.
+    bool sampleLight(const Vec3& from, Rng& rng, LightSample& out) const;
+    // Solid-angle density sampleLight() would have used to produce the hit on `light`
+    // (including the selection probability). Used to weight BSDF-sampled hits (MIS).
+    float lightPdf(const Vec3& from, const Vec3& hitPoint, const Vec3& hitNormal, int light) const;
 
     const Material& material(int index) const { return m_materials[index]; }
     size_t primitiveCount() const { return m_spheres.size() + m_triangles.size(); }
@@ -79,6 +98,13 @@ class Scene {
     bool intersectPrim(uint32_t ref, const Ray& ray, float tMin, float tMax, Hit& hit) const;
     void buildNode(uint32_t nodeIndex, uint32_t begin, uint32_t end);
 
+    struct Light {
+        bool isSphere = true;
+        uint32_t index = 0; // sphere or triangle index
+    };
+
+    std::vector<Light> m_lights;
+    std::vector<int> m_sphereLight, m_triangleLight; // light index per primitive, or -1
     std::vector<Material> m_materials;
     std::vector<Sphere> m_spheres;
     std::vector<Triangle> m_triangles;

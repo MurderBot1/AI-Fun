@@ -57,6 +57,25 @@ Scene::Bounds Scene::primBounds(uint32_t ref) const {
 void Scene::build() {
     m_prims.clear();
     m_nodes.clear();
+    m_lights.clear();
+    m_sphereLight.assign(m_spheres.size(), -1);
+    m_triangleLight.assign(m_triangles.size(), -1);
+    auto emits = [&](int mat) {
+        const Material& m = m_materials[mat];
+        return m.type == MaterialType::Emissive && maxComponent(m.emission) > 0.0f;
+    };
+    for (uint32_t i = 0; i < m_spheres.size(); ++i)
+        if (emits(m_spheres[i].material) && m_spheres[i].radius > 0.0f) {
+            m_sphereLight[i] = static_cast<int>(m_lights.size());
+            m_lights.push_back({true, i});
+        }
+    for (uint32_t i = 0; i < m_triangles.size(); ++i) {
+        const Triangle& t = m_triangles[i];
+        if (emits(t.material) && length(cross(t.v1 - t.v0, t.v2 - t.v0)) > 0.0f) {
+            m_triangleLight[i] = static_cast<int>(m_lights.size());
+            m_lights.push_back({false, i});
+        }
+    }
     for (uint32_t i = 0; i < m_spheres.size(); ++i)
         m_prims.push_back(i);
     for (uint32_t i = 0; i < m_triangles.size(); ++i)
@@ -109,7 +128,7 @@ void Scene::buildNode(uint32_t nodeIndex, uint32_t begin, uint32_t end) {
 bool Scene::intersectPrim(uint32_t ref, const Ray& ray, float tMin, float tMax, Hit& hit) const {
     float t;
     Vec3 outward;
-    int mat;
+    int mat, light;
     if (ref & kTriangleBit) {
         // Moller-Trumbore.
         const Triangle& tri = m_triangles[ref & ~kTriangleBit];
@@ -130,6 +149,7 @@ bool Scene::intersectPrim(uint32_t ref, const Ray& ray, float tMin, float tMax, 
         t = dot(e2, q) * inv;
         outward = normalize(cross(e1, e2));
         mat = tri.material;
+        light = m_triangleLight.empty() ? -1 : m_triangleLight[ref & ~kTriangleBit];
     } else {
         const Sphere& sp = m_spheres[ref];
         const Vec3 oc = ray.origin - sp.center;
@@ -144,6 +164,7 @@ bool Scene::intersectPrim(uint32_t ref, const Ray& ray, float tMin, float tMax, 
             t = -b + sq;
         outward = (ray.at(t) - sp.center) / sp.radius;
         mat = sp.material;
+        light = m_sphereLight.empty() ? -1 : m_sphereLight[ref];
     }
     if (t < tMin || t > tMax)
         return false;
@@ -153,7 +174,101 @@ bool Scene::intersectPrim(uint32_t ref, const Ray& ray, float tMin, float tMax, 
     hit.frontFace = dot(ray.direction, outward) < 0.0f;
     hit.normal = hit.frontFace ? outward : -outward;
     hit.material = mat;
+    hit.light = light;
     return true;
+}
+
+namespace {
+constexpr float kPi = 3.14159265358979f;
+
+// Orthonormal basis around unit vector w.
+void basis(const Vec3& w, Vec3& u, Vec3& v) {
+    const Vec3 a = std::fabs(w.x) > 0.9f ? Vec3{0, 1, 0} : Vec3{1, 0, 0};
+    v = normalize(cross(w, a));
+    u = cross(v, w);
+}
+} // namespace
+
+bool Scene::sampleLight(const Vec3& from, Rng& rng, LightSample& out) const {
+    if (m_lights.empty())
+        return false;
+    const float pick = 1.0f / static_cast<float>(m_lights.size());
+    const int idx = std::min(static_cast<int>(m_lights.size()) - 1,
+                             static_cast<int>(rng.nextFloat() * m_lights.size()));
+    const Light& l = m_lights[idx];
+
+    if (l.isSphere) {
+        const Sphere& s = m_spheres[l.index];
+        const Vec3 toC = s.center - from;
+        const float d2 = dot(toC, toC);
+        if (d2 <= s.radius * s.radius * 1.0001f)
+            return false; // inside the light: plain BSDF sampling handles it
+        const float d = std::sqrt(d2);
+        const float sin2 = s.radius * s.radius / d2;
+        const float cosMax = std::sqrt(std::max(0.0f, 1.0f - sin2));
+        // Uniformly sample the cone of directions subtended by the sphere.
+        const float cosT = 1.0f - rng.nextFloat() * (1.0f - cosMax);
+        const float sinT = std::sqrt(std::max(0.0f, 1.0f - cosT * cosT));
+        const float phi = 2.0f * kPi * rng.nextFloat();
+        Vec3 u, v;
+        const Vec3 w = toC / d;
+        basis(w, u, v);
+        out.direction =
+            normalize(u * (sinT * std::cos(phi)) + v * (sinT * std::sin(phi)) + w * cosT);
+        out.distance = 1e30f;
+        out.pdf = pick / (2.0f * kPi * (1.0f - cosMax));
+        out.radiance = m_materials[s.material].emission;
+    } else {
+        const Triangle& t = m_triangles[l.index];
+        float a = rng.nextFloat(), b = rng.nextFloat();
+        if (a + b > 1.0f) {
+            a = 1.0f - a;
+            b = 1.0f - b;
+        }
+        const Vec3 q = t.v0 + (t.v1 - t.v0) * a + (t.v2 - t.v0) * b;
+        const Vec3 n = cross(t.v1 - t.v0, t.v2 - t.v0);
+        const float area = 0.5f * length(n);
+        const Vec3 toQ = q - from;
+        const float d2 = dot(toQ, toQ);
+        if (d2 < 1e-8f)
+            return false;
+        const float d = std::sqrt(d2);
+        out.direction = toQ / d;
+        const float cosL = std::fabs(dot(normalize(n), out.direction));
+        if (cosL < 1e-6f)
+            return false;
+        out.distance = d;
+        out.pdf = pick * d2 / (cosL * area);
+        out.radiance = m_materials[t.material].emission;
+    }
+    out.light = idx;
+    return true;
+}
+
+float Scene::lightPdf(const Vec3& from, const Vec3& hitPoint, const Vec3& hitNormal,
+                      int light) const {
+    if (light < 0 || light >= static_cast<int>(m_lights.size()))
+        return 0.0f;
+    const float pick = 1.0f / static_cast<float>(m_lights.size());
+    const Light& l = m_lights[light];
+    if (l.isSphere) {
+        const Sphere& s = m_spheres[l.index];
+        const Vec3 toC = s.center - from;
+        const float d2 = dot(toC, toC);
+        const float sin2 = s.radius * s.radius / d2;
+        if (sin2 >= 1.0f)
+            return 0.0f;
+        const float cosMax = std::sqrt(1.0f - sin2);
+        return pick / (2.0f * kPi * (1.0f - cosMax));
+    }
+    const Triangle& t = m_triangles[l.index];
+    const float area = 0.5f * length(cross(t.v1 - t.v0, t.v2 - t.v0));
+    const Vec3 d = hitPoint - from;
+    const float d2 = dot(d, d);
+    const float cosL = std::fabs(dot(hitNormal, normalize(d)));
+    if (cosL < 1e-6f || area <= 0.0f)
+        return 0.0f;
+    return pick * d2 / (cosL * area);
 }
 
 bool Scene::intersectBruteForce(const Ray& ray, float tMin, float tMax, Hit& hit) const {

@@ -152,3 +152,111 @@ TEST_CASE("Published generation advances only when accumulation restarts") {
     CHECK(r.publishedGeneration() == g1 + 1);
     CHECK(r.sampleCount() == 1);
 }
+
+namespace {
+// A diffuse floor lit only by one emitter (sphere or quad), seen from above at an angle.
+std::shared_ptr<Scene> litFloor(bool quadLight) {
+    auto s = std::make_shared<Scene>();
+    s->skyIntensity = 0.0f; // all light comes from the emitter
+    Material light;
+    light.type = MaterialType::Emissive;
+    light.emission = {8, 8, 8};
+    const int l = s->addMaterial(light);
+    const int d = s->addMaterial({});
+    s->addQuad({-20, 0, -20}, {-20, 0, 20}, {20, 0, 20}, {20, 0, -20}, d);
+    s->addSphere({{0.5f, 0.6f, 0}, 0.5f, d}); // something to cast shadows
+    if (quadLight)
+        s->addQuad({-1, 3, -1}, {1, 3, -1}, {1, 3, 1}, {-1, 3, 1}, l);
+    else
+        s->addSphere({{0, 3, 0}, 1.0f, l});
+    s->build();
+    return s;
+}
+
+Camera floorCamera() {
+    Camera c;
+    c.position = {0, 3, 7};
+    c.target = {0, 0, 0};
+    return c;
+}
+
+// Mean and per-pixel variance (across repeated renders) are too slow; compare the mean image
+// brightness and the noise of a single-sample frame against a converged reference.
+double meanBrightness(const std::vector<uint8_t>& img) {
+    double sum = 0;
+    for (size_t i = 0; i < img.size(); i += 4)
+        sum += img[i] + img[i + 1] + img[i + 2];
+    return sum / (img.size() / 4 * 3);
+}
+
+std::vector<uint8_t> renderFloor(const std::shared_ptr<Scene>& scene, bool nee, int spp) {
+    Renderer r(32, 20, 2);
+    r.setScene(scene);
+    r.setCamera(floorCamera());
+    r.setDirectLighting(nee);
+    for (int i = 0; i < spp; ++i)
+        r.step();
+    std::vector<uint8_t> img;
+    r.copyFrame(img);
+    return img;
+}
+
+double rmsError(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b) {
+    double sum = 0;
+    size_t n = 0;
+    for (size_t i = 0; i < a.size(); i += 4)
+        for (int c = 0; c < 3; ++c, ++n) {
+            const double d = double(a[i + c]) - double(b[i + c]);
+            sum += d * d;
+        }
+    return std::sqrt(sum / n);
+}
+} // namespace
+
+TEST_CASE("Next-event estimation matches plain path tracing (sphere and quad lights)") {
+    for (bool quad : {false, true}) {
+        auto scene = litFloor(quad);
+        REQUIRE(scene->lightCount() == (quad ? 2u : 1u)); // a quad light is two triangles
+        const auto plain = renderFloor(scene, false, 600);
+        const auto nee = renderFloor(scene, true, 600);
+        const double mp = meanBrightness(plain), mn = meanBrightness(nee);
+        CHECK(mp > 5.0); // the scene is actually lit
+        CHECK(mn == doctest::Approx(mp).epsilon(0.06));
+    }
+}
+
+TEST_CASE("Next-event estimation reduces noise at low sample counts") {
+    for (bool quad : {false, true}) {
+        auto scene = litFloor(quad);
+        const auto reference = renderFloor(scene, true, 800);
+        const double plainErr = rmsError(renderFloor(scene, false, 8), reference);
+        const double neeErr = rmsError(renderFloor(scene, true, 8), reference);
+        CHECK(neeErr < plainErr * 0.7);
+    }
+}
+
+TEST_CASE("Scene collects emissive primitives as lights") {
+    Scene s;
+    Material light;
+    light.type = MaterialType::Emissive;
+    light.emission = {1, 1, 1};
+    const int l = s.addMaterial(light);
+    const int d = s.addMaterial({});
+    s.addSphere({{0, 0, 0}, 1, l});
+    s.addSphere({{3, 0, 0}, 1, d});
+    s.addQuad({0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0}, l);
+    s.build();
+    CHECK(s.lightCount() == 3);
+
+    Rng rng(1);
+    LightSample ls;
+    REQUIRE(s.sampleLight({0, 0, 10}, rng, ls));
+    CHECK(ls.pdf > 0.0f);
+    CHECK(length(ls.direction) == doctest::Approx(1.0f));
+    // A point inside the sphere light cannot sample it (falls back to BSDF sampling).
+    Scene inside;
+    const int l2 = inside.addMaterial(light);
+    inside.addSphere({{0, 0, 0}, 1, l2});
+    inside.build();
+    CHECK_FALSE(inside.sampleLight({0, 0, 0}, rng, ls));
+}
