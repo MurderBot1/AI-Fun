@@ -1,0 +1,2 @@
+# Golden images are binary: never let git rewrite line endings inside them (Windows checkouts)
+tests/golden/*.ppm binary
