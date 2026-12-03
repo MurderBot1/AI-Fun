@@ -1,6 +1,7 @@
 #pragma once
 
 #include "raytracer/camera.h"
+#include "raytracer/denoise.h"
 #include "raytracer/scene.h"
 
 #include <atomic>
@@ -35,6 +36,10 @@ class Renderer {
     // Next-event estimation (explicit light sampling with MIS) on diffuse surfaces. On by default;
     // converges to the same image as plain path tracing, just with far less noise.
     void setDirectLighting(bool enabled);
+    // Edge-avoiding denoise of the *displayed* frame (accumulation is untouched, so turning it off
+    // or letting the sample count grow always recovers the raw image). Off by default.
+    void setDenoise(bool enabled);
+    void setDenoiseParams(const DenoiseParams& params);
     // Stop accumulating once this many samples exist (0 = unlimited).
     void setSampleLimit(uint32_t limit);
 
@@ -57,10 +62,18 @@ class Renderer {
         Camera camera;
         int maxDepth = 8;
         bool directLighting = true;
+        bool denoise = false;
+        DenoiseParams denoiseParams;
         uint32_t sampleLimit = 0;
     };
 
-    Vec3 trace(const Scene& scene, Ray ray, int maxDepth, bool nee, Rng& rng) const;
+    struct FirstHit {
+        Vec3 albedo{1, 1, 1};
+        Vec3 normal;
+        float depth = 0;
+    };
+    Vec3 trace(const Scene& scene, Ray ray, int maxDepth, bool nee, Rng& rng,
+               FirstHit& first) const;
     void renderRows(const Scene& scene, const Camera& camera, int maxDepth, bool nee,
                     uint32_t sampleIndex, std::atomic<int>& nextRow);
     void publish();
@@ -70,11 +83,15 @@ class Renderer {
     mutable std::mutex m_mutex; // guards m_pending, m_dirty, m_frame
     Params m_pending;
     bool m_dirty = true;
+    bool m_republish = false; // display settings changed: re-tonemap/denoise without resetting
     std::vector<uint8_t> m_frame;
 
     // Worker-side state (only touched from step()).
     Params m_active;
     std::vector<Vec3> m_accum;
+    std::vector<float> m_accumLumSq; // sum of squared sample luminance, for the noise estimate
+    GuideBuffers m_guideAccum;       // first-hit albedo/normal/depth sums
+    std::vector<Vec3> m_scratchMean, m_scratchOut;
     uint32_t m_samples = 0;
     uint32_t m_generation = 0;
 
