@@ -4,6 +4,7 @@
 #include "raytracer/math.h"
 
 #include <memory>
+#include <string>
 #include <vector>
 
 namespace rt {
@@ -104,6 +105,18 @@ class Scene {
     // Solid-angle density sampleLight() would have used to produce the hit on `light`
     // (including the selection probability). Used to weight BSDF-sampled hits (MIS).
     float lightPdf(const Vec3& from, const Vec3& hitPoint, const Vec3& hitNormal, int light) const;
+
+    // Read access to what was added (for serialisation and tools).
+    const std::vector<Material>& materials() const { return m_materials; }
+    const std::vector<Texture>& textures() const { return m_textures; }
+    const std::vector<Sphere>& spheres() const { return m_spheres; }
+    // Mutable access for editors; call build() on the scene afterwards (and never while rendering).
+    std::vector<Material>& editMaterials() { return m_materials; }
+    std::vector<Sphere>& editSpheres() { return m_spheres; }
+    const std::vector<Triangle>& triangles() const { return m_triangles; }
+
+    // Where the HDRI came from (informational: saved scene files reload it from this path).
+    std::string hdriPath;
 
     const Material& material(int index) const { return m_materials[index]; }
     size_t primitiveCount() const { return m_spheres.size() + m_triangles.size(); }

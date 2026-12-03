@@ -26,8 +26,16 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+      - name: Checksums
+        run: |
+          cd dist
+          ls -l
+          test "$(ls | wc -l)" -ge 1
+          sha256sum -- * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
       - uses: softprops/action-gh-release@v2
         with:
+          fail_on_unmatched_files: true
           tag_name: ${{ env.TAG }}
           name: Release ${{ env.TAG }}
           target_commitish: ${{ github.sha }}
