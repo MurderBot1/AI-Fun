@@ -40,6 +40,14 @@ class Renderer {
     // Edge-avoiding denoise of the *displayed* frame (accumulation is untouched, so turning it off
     // or letting the sample count grow always recovers the raw image). Off by default.
     void setDenoise(bool enabled);
+    // Adaptive sampling: once a pixel has `minSamples` samples and its estimated relative standard
+    // error is below `threshold`, it stops being sampled, so the budget goes to noisy pixels.
+    // When every pixel has converged step() goes idle (returns false). Off by default.
+    // Retirement needs the pixel's whole 3x3 neighbourhood to be converged, and a pixel that has
+    // seen no light at all waits for 4x minSamples. Even so it relies on variance, which is
+    // unreliable for plain path tracing of small lights (rare, heavy-tailed samples): keep next-
+    // event estimation on (the default) when using it.
+    void setAdaptive(bool enabled, float threshold = 0.02f, uint32_t minSamples = 16);
     void setDenoiseParams(const DenoiseParams& params);
     // Tone mapping, exposure and bloom of the displayed frame (display-only, like the denoiser).
     void setPost(const PostParams& params);
@@ -55,6 +63,11 @@ class Renderer {
     // Copies the current tonemapped RGBA8 image (width*height*4 bytes). Returns sample count.
     uint32_t copyFrame(std::vector<uint8_t>& rgba) const;
     uint32_t sampleCount() const { return m_publishedSamples.load(); }
+    // Samples taken by each pixel (row-major, width*height). Equal everywhere unless adaptive
+    // sampling has retired some pixels. Returns the number of pixels still being sampled.
+    size_t copySampleCounts(std::vector<uint32_t>& counts) const;
+    // Fraction of pixels (0..1) that adaptive sampling has retired; 0 when it is off.
+    float convergedFraction() const { return m_convergedFraction.load(); }
     // Increments each time accumulation restarts (camera/scene/depth change) and a frame from the
     // new state has been published. Lets callers tell a fresh frame from a stale sample count.
     uint32_t publishedGeneration() const { return m_publishedGeneration.load(); }
@@ -66,6 +79,9 @@ class Renderer {
         int maxDepth = 8;
         bool directLighting = true;
         bool denoise = false;
+        bool adaptive = false;
+        float adaptiveThreshold = 0.02f;
+        uint32_t adaptiveMinSamples = 16;
         DenoiseParams denoiseParams;
         PostParams post;
         uint32_t sampleLimit = 0;
@@ -79,8 +95,9 @@ class Renderer {
     Vec3 trace(const Scene& scene, Ray ray, int maxDepth, bool nee, Rng& rng,
                FirstHit& first) const;
     void renderRows(const Scene& scene, const Camera& camera, int maxDepth, bool nee,
-                    uint32_t sampleIndex, std::atomic<int>& nextRow);
+                    std::atomic<int>& nextRow, std::atomic<uint32_t>& rendered);
     void publish();
+    void retireConvergedPixels();
 
     int m_width, m_height, m_threads;
 
@@ -93,12 +110,17 @@ class Renderer {
     // Worker-side state (only touched from step()).
     Params m_active;
     std::vector<Vec3> m_accum;
+    std::vector<uint32_t> m_pixelSamples; // per-pixel sample counts
+    std::vector<float> m_scratchError;
+    std::vector<uint8_t> m_retired;          // adaptive: pixel no longer sampled
+    std::vector<uint32_t> m_publishedCounts; // copy for copySampleCounts(), under m_mutex
     std::vector<float> m_accumLumSq; // sum of squared sample luminance, for the noise estimate
     GuideBuffers m_guideAccum;       // first-hit albedo/normal/depth sums
     std::vector<Vec3> m_scratchMean, m_scratchOut, m_scratchShown;
     uint32_t m_samples = 0;
     uint32_t m_generation = 0;
 
+    std::atomic<float> m_convergedFraction{0.0f};
     std::atomic<uint32_t> m_publishedSamples{0};
     std::atomic<uint32_t> m_publishedGeneration{0};
     std::atomic<bool> m_running{false};

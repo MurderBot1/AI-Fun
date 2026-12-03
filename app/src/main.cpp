@@ -115,6 +115,8 @@ int main(int argc, char** argv) {
         std::string lastShot;
         bool directLighting = true;
         bool denoise = false;
+        bool adaptive = false;
+        float adaptiveThreshold = 0.02f;
         rt::PostParams post;
         float volume = 0.5f;
         bool tone = false;
@@ -282,6 +284,15 @@ int main(int argc, char** argv) {
                 renderer.setDirectLighting(directLighting);
             if (ImGui::Checkbox("Denoise", &denoise))
                 renderer.setDenoise(denoise);
+            bool adaptiveChanged = ImGui::Checkbox("Adaptive sampling", &adaptive);
+            if (adaptive) {
+                adaptiveChanged |= ImGui::SliderFloat("Noise target", &adaptiveThreshold, 0.005f,
+                                                      0.1f, "%.3f", ImGuiSliderFlags_Logarithmic);
+                ImGui::TextDisabled("%.0f%% of pixels converged",
+                                    renderer.convergedFraction() * 100.0f);
+            }
+            if (adaptiveChanged)
+                renderer.setAdaptive(adaptive, adaptiveThreshold);
             {
                 int tm = static_cast<int>(post.toneMap);
                 bool postChanged = ImGui::Combo("Tone mapping", &tm, "Clamp\0Reinhard\0ACES\0");
