@@ -330,3 +330,122 @@ TEST_CASE("Denoiser keeps hard edges between different surfaces") {
     CHECK(out[3 * w + 7].x > 0.6f);  // just left of the edge stays bright
     CHECK(out[3 * w + 8].x < 0.25f); // just right of the edge stays dark
 }
+
+namespace {
+// Camera framing the lit floor so that the upper part of the image is plain sky (easy) and the
+// lower part is the noisy path-traced floor.
+std::shared_ptr<Scene> adaptiveScene() {
+    auto s = litFloor(false);
+    s->skyIntensity = 0.6f; // a bright, smooth sky: converges almost immediately
+    return s;
+}
+} // namespace
+
+TEST_CASE("Adaptive sampling retires easy pixels and keeps sampling noisy ones") {
+    Renderer r(32, 20, 2);
+    r.setScene(adaptiveScene());
+    r.setCamera(floorCamera());
+    r.setAdaptive(true, 0.02f, 16);
+    const int steps = 64;
+    for (int i = 0; i < steps; ++i)
+        r.step();
+    std::vector<uint32_t> counts;
+    r.copySampleCounts(counts);
+    REQUIRE(counts.size() == 32u * 20u);
+
+    uint32_t lo = ~0u, hi = 0;
+    uint64_t total = 0;
+    for (uint32_t c : counts) {
+        lo = std::min(lo, c);
+        hi = std::max(hi, c);
+        total += c;
+        CHECK(c >= 16u); // never retired before the minimum
+        CHECK(c <= uint32_t(steps));
+    }
+    CHECK(lo == 16u);             // smooth sky pixels stop right at the minimum
+    CHECK(hi == uint32_t(steps)); // noisy floor pixels are still being sampled
+    CHECK(total < uint64_t(32 * 20) * steps * 95 / 100); // less work than uniform sampling
+    CHECK(r.convergedFraction() > 0.05f);
+    CHECK(r.convergedFraction() < 0.95f);
+}
+
+TEST_CASE("Adaptive sampling is deterministic regardless of thread count") {
+    auto run = [](int threads, std::vector<uint8_t>& img, std::vector<uint32_t>& counts) {
+        Renderer r(24, 16, threads);
+        r.setScene(adaptiveScene());
+        r.setCamera(floorCamera());
+        r.setAdaptive(true, 0.03f, 8);
+        for (int i = 0; i < 24; ++i)
+            r.step();
+        r.copyFrame(img);
+        r.copySampleCounts(counts);
+    };
+    std::vector<uint8_t> a, b;
+    std::vector<uint32_t> ca, cb;
+    run(1, a, ca);
+    run(4, b, cb);
+    CHECK(a == b);
+    CHECK(ca == cb);
+}
+
+TEST_CASE("Retiring pixels barely changes the image compared to uniform sampling") {
+    auto render = [](bool adaptive) {
+        Renderer r(32, 20, 2);
+        r.setScene(adaptiveScene());
+        r.setCamera(floorCamera());
+        if (adaptive)
+            r.setAdaptive(true, 0.02f, 16);
+        for (int i = 0; i < 48; ++i)
+            r.step();
+        std::vector<uint8_t> img;
+        r.copyFrame(img);
+        return img;
+    };
+    const auto uniform = render(false), adaptive = render(true);
+    int worst = 0;
+    for (size_t i = 0; i < uniform.size(); ++i)
+        worst = std::max(worst, std::abs(int(uniform[i]) - int(adaptive[i])));
+    // Noisy pixels get exactly the same samples; retired ones differ only by their tiny residual
+    // noise.
+    CHECK(worst <= 6);
+}
+
+TEST_CASE("Step goes idle once every pixel has converged, and changes restart it") {
+    auto sky = std::make_shared<Scene>();
+    Material m;
+    sky->addSphere({{0, 100, 0}, 1.0f, sky->addMaterial(m)}); // out of view; the scene is just sky
+    sky->build();
+    Renderer r(8, 8, 1);
+    r.setScene(sky);
+    r.setCamera(tinyCamera());
+    r.setAdaptive(true, 0.05f, 8);
+    int rendered = 0;
+    while (r.step() && rendered < 100)
+        ++rendered;
+    CHECK(rendered == 8); // retired together at the minimum, then idle
+    CHECK(r.convergedFraction() == doctest::Approx(1.0f));
+    CHECK_FALSE(r.step());
+
+    r.setAdaptive(false); // reconfiguring restarts accumulation and resumes sampling
+    CHECK(r.step());
+    CHECK(r.sampleCount() == 1);
+    CHECK(r.convergedFraction() == doctest::Approx(0.0f));
+}
+
+TEST_CASE("Adaptive sampling works with the denoiser and keeps the image finite") {
+    Renderer r(32, 20, 2);
+    r.setScene(adaptiveScene());
+    r.setCamera(floorCamera());
+    r.setAdaptive(true, 0.03f, 8);
+    r.setDenoise(true);
+    for (int i = 0; i < 24; ++i)
+        r.step();
+    std::vector<uint8_t> img;
+    r.copyFrame(img);
+    long sum = 0;
+    for (size_t i = 0; i < img.size(); i += 4) {
+        CHECK(img[i + 3] == 255);
+        sum += img[i] + img[i + 1] + img[i + 2];
+    }
+    CHECK(sum > 0);
+}
