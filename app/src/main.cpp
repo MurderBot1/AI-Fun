@@ -100,6 +100,8 @@ int main(int argc, char** argv) {
         int presetIndex = 0;
         bool sunOn = false;
         float sunElevation = 40.0f, sunAzimuth = 40.0f, sunIntensity = 30.0f;
+        bool fogOn = false;
+        float fogDensity = 0.1f, fogAnisotropy = 0.5f;
         // Scenes are shared with the render thread, so changes go in as a freshly built scene.
         std::shared_ptr<rt::Scene> currentScene = rt::makeDemoScene();
         renderer.setScene(currentScene);
@@ -112,6 +114,10 @@ int main(int argc, char** argv) {
                                         std::cos(e) * std::cos(a)};
                 scene->sun.radiance = rt::Vec3{1.0f, 0.95f, 0.85f} * sunIntensity;
                 scene->sun.angularRadius = 0.05f;
+            }
+            if (fogOn) {
+                scene->medium.sigmaT = fogDensity;
+                scene->medium.anisotropy = fogAnisotropy;
             }
             currentScene = scene;
             renderer.setScene(scene);
@@ -297,6 +303,16 @@ int main(int argc, char** argv) {
                     sunChanged |= ImGui::SliderFloat("Sun intensity", &sunIntensity, 1.0f, 100.0f);
                 }
                 if (sunChanged)
+                    rebuildScene();
+            }
+            {
+                bool fogChanged = ImGui::Checkbox("Fog", &fogOn);
+                if (fogOn) {
+                    fogChanged |= ImGui::SliderFloat("Fog density", &fogDensity, 0.01f, 1.0f,
+                                                     "%.2f", ImGuiSliderFlags_Logarithmic);
+                    fogChanged |= ImGui::SliderFloat("Fog anisotropy", &fogAnisotropy, -0.9f, 0.9f);
+                }
+                if (fogChanged)
                     rebuildScene();
             }
             ImGui::Checkbox("Chime when finished", &chimeWhenDone);

@@ -12,6 +12,7 @@ material/texture indices, oversized arrays or malformed JSON produce an error th
   "sky": { "top": [0.5, 0.7, 1.0], "bottom": [1, 1, 1], "intensity": 1.0 },
   "sun": { "direction": [0.3, 0.8, 0.5], "radiance": [30, 28, 24], "angularRadius": 0.05 },
   "hdri": { "path": "env.hdr", "intensity": 1.0, "yaw": 0.0 },
+  "medium": { "boxMin": [-20,0,-20], "boxMax": [20,6,20], "sigmaT": 0.1, "albedo": [1,1,1], "anisotropy": 0.5 },
   "textures": [ { "type": "checker", "colorA": [1,1,1], "colorB": [0,0,0], "scale": 4 } ],
   "materials": [ { "type": "lambertian", "albedo": [0.8, 0.2, 0.2], "texture": -1 } ],
   "spheres":   [ { "center": [0, 1, 0], "radius": 1, "material": 0 } ],
@@ -26,6 +27,7 @@ material/texture indices, oversized arrays or malformed JSON produce an error th
 | `textures` | `type`: `checker`, `noise`, `marble`, `image`. Image textures embed `width`, `height` and `data` (base64 RGB, `width*height*3` bytes). |
 | `spheres` / `triangles` | Geometry as built. Boxes and planes are saved as their triangles (a triangle is one flat row of 9 coordinates + material index to keep files small). |
 | `sun` | Optional. Omit for no sun. |
+| `medium` | Optional homogeneous fog filling a box (omitted when off). `sigmaT` extinction per unit length, `albedo` scattered fraction per channel, `anisotropy` Henyey-Greenstein g in (-1, 1). |
 | `hdri` | Optional, stored **by path**; relative paths resolve against the scene file's folder. A missing file becomes a warning and the gradient sky is used. |
 | `camera` | Optional. When present it replaces the view on load. |
 
