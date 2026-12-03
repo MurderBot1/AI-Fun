@@ -73,6 +73,21 @@ int main(int argc, char** argv) {
         int maxDepth = 8;
         int sampleLimit = 0;
         int presetIndex = 0;
+        bool sunOn = false;
+        float sunElevation = 40.0f, sunAzimuth = 40.0f, sunIntensity = 30.0f;
+        // Scenes are shared with the render thread, so changes go in as a freshly built scene.
+        auto rebuildScene = [&] {
+            auto scene = rt::makePresetScene(static_cast<rt::ScenePreset>(presetIndex));
+            if (sunOn) {
+                const float e = sunElevation * 3.14159265f / 180.0f;
+                const float a = sunAzimuth * 3.14159265f / 180.0f;
+                scene->sun.direction = {std::cos(e) * std::sin(a), std::sin(e),
+                                        std::cos(e) * std::cos(a)};
+                scene->sun.radiance = rt::Vec3{1.0f, 0.95f, 0.85f} * sunIntensity;
+                scene->sun.angularRadius = 0.05f;
+            }
+            renderer.setScene(scene);
+        };
         int screenshotCount = 0;
         std::string lastShot;
         bool directLighting = true;
@@ -202,12 +217,22 @@ int main(int argc, char** argv) {
                     if (ImGui::Selectable(rt::presetName(preset), i == presetIndex) &&
                         i != presetIndex) {
                         presetIndex = i;
-                        renderer.setScene(rt::makePresetScene(preset));
+                        rebuildScene();
                         orbit = rt::presetCamera(preset);
                         cameraChanged = true;
                     }
                 }
                 ImGui::EndCombo();
+            }
+            {
+                bool sunChanged = ImGui::Checkbox("Sun", &sunOn);
+                if (sunOn) {
+                    sunChanged |= ImGui::SliderFloat("Sun elevation", &sunElevation, 2.0f, 90.0f);
+                    sunChanged |= ImGui::SliderFloat("Sun azimuth", &sunAzimuth, 0.0f, 360.0f);
+                    sunChanged |= ImGui::SliderFloat("Sun intensity", &sunIntensity, 1.0f, 100.0f);
+                }
+                if (sunChanged)
+                    rebuildScene();
             }
             if (ImGui::Checkbox("Next-event estimation", &directLighting))
                 renderer.setDirectLighting(directLighting);

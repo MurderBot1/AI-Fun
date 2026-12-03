@@ -5,9 +5,11 @@
 #include "raytracer/presets.h"
 #include "raytracer/renderer.h"
 
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 #include <vector>
 
 int main(int argc, char** argv) {
@@ -15,6 +17,8 @@ int main(int argc, char** argv) {
     rt::ScenePreset preset = rt::ScenePreset::Showcase;
     const char* objPath = nullptr;
     rt::PostParams post;
+    float sunElevation = -1.0f;
+    const char* hdrPath = nullptr;
     int n = 0;
     for (int i = 0; i < argc; ++i) { // pull the flags out; the rest stay positional
         if (i > 0 && std::strcmp(argv[i], "--denoise") == 0)
@@ -38,7 +42,11 @@ int main(int argc, char** argv) {
                 std::fprintf(stderr, "unknown tone map '%s' (clamp, reinhard, aces)\n", m);
                 return 1;
             }
-        } else if (i > 0 && std::strcmp(argv[i], "--bloom") == 0 && i + 1 < argc)
+        } else if (i > 0 && std::strcmp(argv[i], "--sun") == 0 && i + 1 < argc)
+            sunElevation = static_cast<float>(std::atof(argv[++i]));
+        else if (i > 0 && std::strcmp(argv[i], "--hdr") == 0 && i + 1 < argc)
+            hdrPath = argv[++i];
+        else if (i > 0 && std::strcmp(argv[i], "--bloom") == 0 && i + 1 < argc)
             post.bloom = static_cast<float>(std::atof(argv[++i]));
         else if (i > 0 && std::strcmp(argv[i], "--obj") == 0 && i + 1 < argc)
             objPath = argv[++i];
@@ -71,6 +79,22 @@ int main(int argc, char** argv) {
             return 1;
         }
         scene->build();
+    }
+    if (sunElevation >= 0.0f) {
+        const float e = sunElevation * 3.14159265f / 180.0f, az = 0.7f;
+        scene->sun.direction = {std::cos(e) * std::sin(az), std::sin(e),
+                                std::cos(e) * std::cos(az)};
+        scene->sun.radiance = {30.0f, 28.0f, 24.0f};
+        scene->sun.angularRadius = 0.05f;
+    }
+    if (hdrPath) {
+        auto hdri = std::make_shared<rt::Hdri>();
+        std::string err;
+        if (!rt::loadHdrFile(hdrPath, *hdri, err)) {
+            std::fprintf(stderr, "cannot load %s: %s\n", hdrPath, err.c_str());
+            return 1;
+        }
+        scene->setHdri(hdri);
     }
     renderer.setPost(post);
     renderer.setScene(scene);
