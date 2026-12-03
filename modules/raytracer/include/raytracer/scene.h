@@ -85,8 +85,11 @@ class Scene {
     // Large flat square centred on `point`, facing along `normal` (a "plane" for floors and walls).
     void addPlane(Vec3 point, Vec3 normal, int material, float halfSize = 1000.0f);
 
-    // Must be called after the last add*() and before intersect().
+    // Must be called after the last add*() and before intersect(). Builds a binned-SAH BVH.
     void build();
+    // BVH statistics (for tests and the benchmark).
+    size_t bvhNodeCount() const { return m_nodes.size(); }
+    int bvhDepth() const;
 
     bool intersect(const Ray& ray, float tMin, float tMax, Hit& hit) const;
     // Brute-force reference used by the tests.
@@ -134,6 +137,7 @@ class Scene {
         Vec3 bmin, bmax;
         uint32_t left = 0;  // inner: index of left child (right = left + 1); leaf: first primitive
         uint32_t count = 0; // 0 for inner nodes
+        uint32_t axis = 0;  // inner: axis the children were split on (for front-to-back order)
     };
     struct Bounds {
         Vec3 min{1e30f, 1e30f, 1e30f};
@@ -147,7 +151,13 @@ class Scene {
 
     Bounds primBounds(uint32_t ref) const;
     bool intersectPrim(uint32_t ref, const Ray& ray, float tMin, float tMax, Hit& hit) const;
-    void buildNode(uint32_t nodeIndex, uint32_t begin, uint32_t end);
+    struct BuildPrim {
+        uint32_t ref;
+        Bounds bounds;
+        Vec3 centroid;
+    };
+    void buildNode(uint32_t nodeIndex, uint32_t begin, uint32_t end, int depth,
+                   std::vector<BuildPrim>& prims);
 
     struct Light {
         bool isSphere = true;

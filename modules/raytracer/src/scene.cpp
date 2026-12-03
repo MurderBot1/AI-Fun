@@ -232,18 +232,38 @@ void Scene::build() {
         m_prims.push_back(i | kTriangleBit);
     if (m_prims.empty())
         return;
+
+    std::vector<BuildPrim> prims(m_prims.size());
+    for (size_t i = 0; i < prims.size(); ++i) {
+        prims[i].ref = m_prims[i];
+        prims[i].bounds = primBounds(m_prims[i]);
+        prims[i].centroid = (prims[i].bounds.min + prims[i].bounds.max) * 0.5f;
+    }
     m_nodes.reserve(m_prims.size() * 2);
     m_nodes.emplace_back();
-    buildNode(0, 0, static_cast<uint32_t>(m_prims.size()));
+    buildNode(0, 0, static_cast<uint32_t>(prims.size()), 0, prims);
+    for (size_t i = 0; i < prims.size(); ++i) // leaves index into the final, reordered list
+        m_prims[i] = prims[i].ref;
 }
 
-// Fills m_nodes[nodeIndex] for the primitives m_prims[begin, end), splitting recursively.
-void Scene::buildNode(uint32_t nodeIndex, uint32_t begin, uint32_t end) {
+namespace {
+float surfaceArea(const Vec3& mn, const Vec3& mx) {
+    const Vec3 d = mx - mn;
+    return d.x < 0 ? 0.0f : 2.0f * (d.x * d.y + d.y * d.z + d.z * d.x);
+}
+constexpr int kMaxLeaf = 4;
+constexpr int kMaxBuildDepth = 48; // traversal stack holds 64 entries; deeper nodes split by median
+constexpr int kBins = 16;
+} // namespace
+
+// Fills m_nodes[nodeIndex] for prims[begin, end), splitting recursively with a binned surface area
+// heuristic: pick the split that minimises expected traversal + intersection cost.
+void Scene::buildNode(uint32_t nodeIndex, uint32_t begin, uint32_t end, int depth,
+                      std::vector<BuildPrim>& prims) {
     Bounds bounds, centroids;
     for (uint32_t i = begin; i < end; ++i) {
-        Bounds pb = primBounds(m_prims[i]);
-        bounds.grow(pb);
-        centroids.grow((pb.min + pb.max) * 0.5f);
+        bounds.grow(prims[i].bounds);
+        centroids.grow(prims[i].centroid);
     }
     m_nodes[nodeIndex].bmin = bounds.min;
     m_nodes[nodeIndex].bmax = bounds.max;
@@ -253,26 +273,107 @@ void Scene::buildNode(uint32_t nodeIndex, uint32_t begin, uint32_t end) {
     const int axis =
         extent.x > extent.y ? (extent.x > extent.z ? 0 : 2) : (extent.y > extent.z ? 1 : 2);
 
-    if (n <= 4 || extent[axis] <= 0.0f) {
+    auto makeLeaf = [&] {
         m_nodes[nodeIndex].left = begin;
         m_nodes[nodeIndex].count = n;
-        return;
+    };
+    // All centroids coincide: no spatial split can separate them.
+    if (n <= 1 || extent[axis] <= 0.0f) {
+        if (n <= static_cast<uint32_t>(kMaxLeaf) * 4 || depth >= kMaxBuildDepth) {
+            makeLeaf();
+            return;
+        }
     }
 
-    const uint32_t mid = begin + n / 2;
-    std::nth_element(m_prims.begin() + begin, m_prims.begin() + mid, m_prims.begin() + end,
-                     [&](uint32_t a, uint32_t b) {
-                         Bounds ba = primBounds(a), bb = primBounds(b);
-                         return (ba.min[axis] + ba.max[axis]) < (bb.min[axis] + bb.max[axis]);
-                     });
+    uint32_t mid = begin + n / 2;
+    bool splitDone = false;
+    if (extent[axis] > 0.0f && depth < kMaxBuildDepth) {
+        struct Bin {
+            Bounds bounds;
+            uint32_t count = 0;
+        } bins[kBins];
+        const float lo = centroids.min[axis], scale = kBins / extent[axis];
+        auto binOf = [&](const BuildPrim& p) {
+            return std::min(kBins - 1, static_cast<int>((p.centroid[axis] - lo) * scale));
+        };
+        for (uint32_t i = begin; i < end; ++i) {
+            Bin& b = bins[binOf(prims[i])];
+            ++b.count;
+            b.bounds.grow(prims[i].bounds);
+        }
+        // Sweep from the right to get the area/count of everything past each split plane.
+        float rightArea[kBins - 1];
+        uint32_t rightCount[kBins - 1];
+        Bounds acc;
+        uint32_t cnt = 0;
+        for (int i = kBins - 1; i > 0; --i) {
+            acc.grow(bins[i].bounds);
+            cnt += bins[i].count;
+            rightArea[i - 1] = surfaceArea(acc.min, acc.max);
+            rightCount[i - 1] = cnt;
+        }
+        float bestCost = 1e30f;
+        int bestSplit = -1;
+        acc = Bounds{};
+        cnt = 0;
+        for (int i = 0; i < kBins - 1; ++i) {
+            acc.grow(bins[i].bounds);
+            cnt += bins[i].count;
+            if (cnt == 0 || rightCount[i] == 0)
+                continue;
+            const float cost = surfaceArea(acc.min, acc.max) * cnt + rightArea[i] * rightCount[i];
+            if (cost < bestCost) {
+                bestCost = cost;
+                bestSplit = i;
+            }
+        }
+        if (bestSplit >= 0) {
+            const float nodeArea = std::max(surfaceArea(bounds.min, bounds.max), 1e-20f);
+            const float splitCost = 1.0f + bestCost / nodeArea; // 1 = relative traversal cost
+            if (n <= static_cast<uint32_t>(kMaxLeaf) && splitCost >= static_cast<float>(n)) {
+                makeLeaf(); // not worth splitting
+                return;
+            }
+            const auto it =
+                std::partition(prims.begin() + begin, prims.begin() + end,
+                               [&](const BuildPrim& p) { return binOf(p) <= bestSplit; });
+            mid = static_cast<uint32_t>(it - prims.begin());
+            splitDone = mid > begin && mid < end;
+        }
+    }
+    if (!splitDone) { // degenerate or too deep: median split along the widest axis
+        mid = begin + n / 2;
+        std::nth_element(prims.begin() + begin, prims.begin() + mid, prims.begin() + end,
+                         [&](const BuildPrim& a, const BuildPrim& b) {
+                             return a.centroid[axis] < b.centroid[axis];
+                         });
+    }
 
     const uint32_t first = static_cast<uint32_t>(m_nodes.size());
     m_nodes.emplace_back();
     m_nodes.emplace_back();
     m_nodes[nodeIndex].left = first;
     m_nodes[nodeIndex].count = 0;
-    buildNode(first, begin, mid);
-    buildNode(first + 1, mid, end);
+    m_nodes[nodeIndex].axis = static_cast<uint32_t>(axis);
+    buildNode(first, begin, mid, depth + 1, prims);
+    buildNode(first + 1, mid, end, depth + 1, prims);
+}
+
+int Scene::bvhDepth() const {
+    if (m_nodes.empty())
+        return 0;
+    int best = 0;
+    std::vector<std::pair<uint32_t, int>> stack{{0, 1}};
+    while (!stack.empty()) {
+        const auto [idx, d] = stack.back();
+        stack.pop_back();
+        best = std::max(best, d);
+        if (m_nodes[idx].count == 0) {
+            stack.push_back({m_nodes[idx].left, d + 1});
+            stack.push_back({m_nodes[idx].left + 1, d + 1});
+        }
+    }
+    return best;
 }
 
 bool Scene::intersectPrim(uint32_t ref, const Ray& ray, float tMin, float tMax, Hit& hit) const {
@@ -322,8 +423,10 @@ bool Scene::intersectPrim(uint32_t ref, const Ray& ray, float tMin, float tMax, 
         const Sphere& sp = m_spheres[ref];
         const Vec3 oc = ray.origin - sp.center;
         const float b = dot(oc, ray.direction);
-        const float c = dot(oc, oc) - sp.radius * sp.radius;
-        const float disc = b * b - c; // direction is unit length
+        // disc = r^2 - |oc - (oc.d)d|^2 (direction is unit length). The textbook b^2 - (|oc|^2 -
+        // r^2) loses all precision when the origin is far from the sphere and reports phantom hits.
+        const Vec3 perp = oc - ray.direction * b;
+        const float disc = sp.radius * sp.radius - dot(perp, perp);
         if (disc < 0.0f)
             return false;
         const float sq = std::sqrt(disc);
@@ -512,7 +615,7 @@ bool Scene::intersect(const Ray& ray, float tMin, float tMax, Hit& hit) const {
         return false;
 
     const Vec3 invDir{1.0f / ray.direction.x, 1.0f / ray.direction.y, 1.0f / ray.direction.z};
-    uint32_t stack[64];
+    uint32_t stack[128]; // build depth is capped at ~48 + log2(n) of median splits
     int sp = 0;
     stack[sp++] = 0;
     bool any = false;
@@ -528,8 +631,15 @@ bool Scene::intersect(const Ray& ray, float tMin, float tMax, Hit& hit) const {
                     tMax = hit.t;
                 }
         } else {
-            stack[sp++] = node.left;
-            stack[sp++] = node.left + 1;
+            // Visit the child on the ray's side of the split first: a close hit shrinks tMax and
+            // lets the far child be skipped by the box test.
+            if (ray.direction[node.axis] >= 0.0f) {
+                stack[sp++] = node.left + 1;
+                stack[sp++] = node.left;
+            } else {
+                stack[sp++] = node.left;
+                stack[sp++] = node.left + 1;
+            }
         }
     }
     return any;
