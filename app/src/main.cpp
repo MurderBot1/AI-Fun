@@ -73,6 +73,7 @@ int main(int argc, char** argv) {
         int presetIndex = 0;
         bool directLighting = true;
         bool denoise = false;
+        rt::PostParams post;
         float volume = 0.5f;
         bool tone = false;
         float toneHz = 440.0f;
@@ -208,6 +209,17 @@ int main(int argc, char** argv) {
                 renderer.setDirectLighting(directLighting);
             if (ImGui::Checkbox("Denoise", &denoise))
                 renderer.setDenoise(denoise);
+            {
+                int tm = static_cast<int>(post.toneMap);
+                bool postChanged = ImGui::Combo("Tone mapping", &tm, "Clamp\0Reinhard\0ACES\0");
+                post.toneMap = static_cast<rt::ToneMap>(tm);
+                postChanged |= ImGui::SliderFloat("Exposure", &post.exposure, 0.1f, 4.0f);
+                postChanged |= ImGui::SliderFloat("Bloom", &post.bloom, 0.0f, 2.0f);
+                postChanged |=
+                    ImGui::SliderFloat("Bloom threshold", &post.bloomThreshold, 0.2f, 4.0f);
+                if (postChanged)
+                    renderer.setPost(post);
+            }
             if (ImGui::SliderInt("Sample limit (0 = off)", &sampleLimit, 0, 2048))
                 renderer.setSampleLimit(static_cast<uint32_t>(sampleLimit));
             cameraChanged |= ImGui::SliderFloat("FOV", &orbit.fov, 10.0f, 90.0f);

@@ -13,6 +13,7 @@ int main(int argc, char** argv) {
     bool denoise = false, nee = true;
     rt::ScenePreset preset = rt::ScenePreset::Showcase;
     const char* objPath = nullptr;
+    rt::PostParams post;
     int n = 0;
     for (int i = 0; i < argc; ++i) { // pull the flags out; the rest stay positional
         if (i > 0 && std::strcmp(argv[i], "--denoise") == 0)
@@ -24,7 +25,21 @@ int main(int argc, char** argv) {
                 std::fprintf(stderr, "unknown scene '%s' (showcase, cornell, glass)\n", argv[i]);
                 return 1;
             }
-        } else if (i > 0 && std::strcmp(argv[i], "--obj") == 0 && i + 1 < argc)
+        } else if (i > 0 && std::strcmp(argv[i], "--tonemap") == 0 && i + 1 < argc) {
+            const char* m = argv[++i];
+            if (std::strcmp(m, "clamp") == 0)
+                post.toneMap = rt::ToneMap::Clamp;
+            else if (std::strcmp(m, "reinhard") == 0)
+                post.toneMap = rt::ToneMap::Reinhard;
+            else if (std::strcmp(m, "aces") == 0)
+                post.toneMap = rt::ToneMap::ACES;
+            else {
+                std::fprintf(stderr, "unknown tone map '%s' (clamp, reinhard, aces)\n", m);
+                return 1;
+            }
+        } else if (i > 0 && std::strcmp(argv[i], "--bloom") == 0 && i + 1 < argc)
+            post.bloom = static_cast<float>(std::atof(argv[++i]));
+        else if (i > 0 && std::strcmp(argv[i], "--obj") == 0 && i + 1 < argc)
             objPath = argv[++i];
         else
             argv[n++] = argv[i];
@@ -56,6 +71,7 @@ int main(int argc, char** argv) {
         }
         scene->build();
     }
+    renderer.setPost(post);
     renderer.setScene(scene);
     renderer.setCamera(rt::presetCamera(preset).toCamera());
     for (int i = 0; i < samples; ++i)

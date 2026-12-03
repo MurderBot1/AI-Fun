@@ -110,6 +110,12 @@ void Renderer::setDenoiseParams(const DenoiseParams& params) {
     m_republish = true;
 }
 
+void Renderer::setPost(const PostParams& params) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_pending.post = params;
+    m_republish = true;
+}
+
 void Renderer::setSampleLimit(uint32_t limit) {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_pending.sampleLimit = limit; // does not restart accumulation
@@ -276,6 +282,7 @@ bool Renderer::step() {
         // Display-only settings take effect immediately, without restarting accumulation.
         m_active.denoise = m_pending.denoise;
         m_active.denoiseParams = m_pending.denoiseParams;
+        m_active.post = m_pending.post;
         republish = m_republish;
         m_republish = false;
         if (m_dirty) {
@@ -351,9 +358,12 @@ void Renderer::publish() {
         shown = &m_scratchOut;
     }
 
+    m_scratchShown = *shown;
+    applyPost(m_scratchShown, m_width, m_height, m_active.post);
+
     std::lock_guard<std::mutex> lock(m_mutex);
     for (size_t i = 0; i < n; ++i) {
-        const Vec3 c = (*shown)[i];
+        const Vec3 c = m_scratchShown[i];
         for (int ch = 0; ch < 3; ++ch) {
             const float v = std::min(1.0f, std::max(0.0f, c[ch]));
             m_frame[i * 4 + ch] = static_cast<uint8_t>(std::pow(v, 1.0f / 2.2f) * 255.0f + 0.5f);
