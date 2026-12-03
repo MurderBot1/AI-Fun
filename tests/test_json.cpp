@@ -1,6 +1,7 @@
 #include "raytracer/json.h"
 
 #include <doctest/doctest.h>
+#include <limits>
 
 using namespace rt;
 
@@ -78,7 +79,7 @@ TEST_CASE("JSON dump round-trips, escapes, and is stable") {
     arr.push(Json::object());
     arr.push(Json::array());
     o.set("arr", arr);
-    o.set("inf", 1.0 / 0.0); // not representable: written as null
+    o.set("inf", std::numeric_limits<double>::infinity()); // not representable: written as null
 
     for (bool pretty : {true, false}) {
         const std::string text = o.dump(pretty);
