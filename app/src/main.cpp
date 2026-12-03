@@ -2,6 +2,7 @@
 #include "demo_director.h"
 #include "glfw/window.h"
 #include "options.h"
+#include "raytracer/image_io.h"
 #include "raytracer/orbit_camera.h"
 #include "raytracer/presets.h"
 #include "raytracer/renderer.h"
@@ -16,6 +17,7 @@
 #include <exception>
 #include <memory>
 #include <stdexcept>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -71,6 +73,8 @@ int main(int argc, char** argv) {
         int maxDepth = 8;
         int sampleLimit = 0;
         int presetIndex = 0;
+        int screenshotCount = 0;
+        std::string lastShot;
         bool directLighting = true;
         bool denoise = false;
         rt::PostParams post;
@@ -225,6 +229,17 @@ int main(int argc, char** argv) {
             cameraChanged |= ImGui::SliderFloat("FOV", &orbit.fov, 10.0f, 90.0f);
             cameraChanged |= ImGui::SliderFloat("Aperture", &orbit.aperture, 0.0f, 1.0f);
             cameraChanged |= ImGui::SliderFloat("Focus distance", &orbit.focus, 1.0f, 30.0f);
+            if (ImGui::Button("Save screenshot")) {
+                std::vector<uint8_t> shot;
+                const uint32_t spp = renderer.copyFrame(shot);
+                char name[64];
+                std::snprintf(name, sizeof name, "screenshot_%04d.png", ++screenshotCount);
+                lastShot = rt::writeImage(name, shot, renderWidth, renderHeight)
+                               ? std::string("Saved ") + name + " (" + std::to_string(spp) + " spp)"
+                               : std::string("Could not save ") + name;
+            }
+            if (!lastShot.empty())
+                ImGui::TextDisabled("%s", lastShot.c_str());
             if (ImGui::Button("Restart accumulation"))
                 cameraChanged = true;
             ImGui::TextDisabled("Right-drag: orbit   Wheel: zoom");
