@@ -19,8 +19,9 @@ bool parses(const std::string& text, Json* out = nullptr) {
 
 TEST_CASE("JSON parses every value type") {
     Json j;
-    REQUIRE(parses(
-        R"({"a": [1, -2.5e2, true, false, null, "x\n\u00e9\ud83d\ude00"], "b": {"c": {}} })", &j));
+    REQUIRE(parses("{\"a\": [1, -2.5e2, true, false, null, \"x\\n\\u00e9\\ud83d\\ude00\"], \"b\": "
+                   "{\"c\": {}} }",
+                   &j));
     REQUIRE(j.isObject());
     const Json& a = j.get("a");
     REQUIRE(a.size() == 6);
