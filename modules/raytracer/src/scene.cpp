@@ -23,6 +23,36 @@ void Scene::addQuad(Vec3 a, Vec3 b, Vec3 c, Vec3 d, int material) {
     addTriangle({a, c, d, material});
 }
 
+void Scene::addBox(Vec3 min, Vec3 max, int material, float yawDegrees) {
+    const Vec3 c = (min + max) * 0.5f;
+    const float rad = yawDegrees * 3.14159265358979f / 180.0f;
+    const float cs = std::cos(rad), sn = std::sin(rad);
+    auto corner = [&](int i) {
+        const Vec3 p{(i & 1 ? max.x : min.x) - c.x, (i & 2 ? max.y : min.y) - c.y,
+                     (i & 4 ? max.z : min.z) - c.z};
+        return Vec3{c.x + p.x * cs + p.z * sn, c.y + p.y, c.z - p.x * sn + p.z * cs};
+    };
+    // Corner index bits: x=1, y=2, z=4. Each face is listed clockwise from outside and flipped when
+    // added.
+    static const int faces[6][4] = {{0, 2, 6, 4},  // -x
+                                    {1, 5, 7, 3},  // +x
+                                    {0, 4, 5, 1},  // -y
+                                    {2, 3, 7, 6},  // +y
+                                    {0, 1, 3, 2},  // -z
+                                    {4, 6, 7, 5}}; // +z
+    for (const auto& f : faces)
+        addQuad(corner(f[0]), corner(f[3]), corner(f[2]), corner(f[1]), material);
+}
+
+void Scene::addPlane(Vec3 point, Vec3 normal, int material, float halfSize) {
+    const Vec3 n = normalize(normal);
+    const Vec3 a = std::fabs(n.y) < 0.9f ? Vec3{0, 1, 0} : Vec3{1, 0, 0};
+    const Vec3 u = normalize(cross(a, n)) * halfSize;
+    const Vec3 v = cross(n, normalize(u)) * halfSize;
+    // (u, v, n) is right-handed, so this winding faces along +n.
+    addQuad(point - u - v, point + u - v, point + u + v, point - u + v, material);
+}
+
 Vec3 Scene::sky(const Vec3& dir) const {
     float t = 0.5f * (dir.y + 1.0f);
     return lerp(skyBottom, skyTop, t) * skyIntensity;
