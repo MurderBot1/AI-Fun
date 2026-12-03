@@ -1,5 +1,6 @@
-// Headless renderer: rtcli [--denoise] [--no-nee] [--scene showcase|cornell|glass] [width height
-// samples output.ppm]
+// Headless renderer: rtcli [--denoise] [--no-nee] [--scene showcase|cornell|glass] [--obj
+// model.obj] [width height samples output.ppm]
+#include "raytracer/obj.h"
 #include "raytracer/presets.h"
 #include "raytracer/renderer.h"
 
@@ -11,6 +12,7 @@
 int main(int argc, char** argv) {
     bool denoise = false, nee = true;
     rt::ScenePreset preset = rt::ScenePreset::Showcase;
+    const char* objPath = nullptr;
     int n = 0;
     for (int i = 0; i < argc; ++i) { // pull the flags out; the rest stay positional
         if (i > 0 && std::strcmp(argv[i], "--denoise") == 0)
@@ -22,7 +24,9 @@ int main(int argc, char** argv) {
                 std::fprintf(stderr, "unknown scene '%s' (showcase, cornell, glass)\n", argv[i]);
                 return 1;
             }
-        } else
+        } else if (i > 0 && std::strcmp(argv[i], "--obj") == 0 && i + 1 < argc)
+            objPath = argv[++i];
+        else
             argv[n++] = argv[i];
     }
     argc = n;
@@ -39,7 +43,20 @@ int main(int argc, char** argv) {
     rt::Renderer renderer(width, height);
     renderer.setDirectLighting(nee);
     renderer.setDenoise(denoise);
-    renderer.setScene(rt::makePresetScene(preset));
+    auto scene = rt::makePresetScene(preset);
+    if (objPath) { // drop the model (2 units tall, centred) into the scene
+        rt::Material m;
+        m.albedo = {0.75f, 0.7f, 0.65f};
+        rt::ObjOptions opt;
+        opt.fitHeight = 2.0f;
+        const rt::ObjResult r = rt::loadObjFile(objPath, *scene, scene->addMaterial(m), opt);
+        if (!r.ok) {
+            std::fprintf(stderr, "cannot load %s: %s\n", objPath, r.error.c_str());
+            return 1;
+        }
+        scene->build();
+    }
+    renderer.setScene(scene);
     renderer.setCamera(rt::presetCamera(preset).toCamera());
     for (int i = 0; i < samples; ++i)
         renderer.step();
