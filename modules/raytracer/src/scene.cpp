@@ -10,6 +10,99 @@ int Scene::addMaterial(const Material& m) {
     return static_cast<int>(m_materials.size()) - 1;
 }
 
+int Scene::addTexture(const Texture& t) {
+    m_textures.push_back(t);
+    return static_cast<int>(m_textures.size()) - 1;
+}
+
+Vec3 Scene::albedoAt(const Hit& hit) const {
+    const Material& m = m_materials[hit.material];
+    if (m.texture < 0 || m.texture >= static_cast<int>(m_textures.size()))
+        return m.albedo;
+    return m.albedo * m_textures[m.texture].sample(hit.point, hit.u, hit.v);
+}
+
+namespace {
+float hash3(int x, int y, int z) {
+    uint32_t h = static_cast<uint32_t>(x) * 374761393u + static_cast<uint32_t>(y) * 668265263u +
+                 static_cast<uint32_t>(z) * 2147483647u;
+    h = (h ^ (h >> 13)) * 1274126177u;
+    h ^= h >> 16;
+    return static_cast<float>(h & 0xFFFFFF) * (1.0f / 16777215.0f);
+}
+
+float smooth(float t) {
+    return t * t * (3.0f - 2.0f * t);
+}
+
+// Trilinearly interpolated lattice noise in [0, 1].
+float valueNoise(const Vec3& p) {
+    const float fx = std::floor(p.x), fy = std::floor(p.y), fz = std::floor(p.z);
+    const int x = static_cast<int>(fx), y = static_cast<int>(fy), z = static_cast<int>(fz);
+    const float tx = smooth(p.x - fx), ty = smooth(p.y - fy), tz = smooth(p.z - fz);
+    float c[2][2][2];
+    for (int i = 0; i < 2; ++i)
+        for (int j = 0; j < 2; ++j)
+            for (int k = 0; k < 2; ++k)
+                c[i][j][k] = hash3(x + i, y + j, z + k);
+    auto mix = [](float a, float b, float t) { return a + (b - a) * t; };
+    return mix(mix(mix(c[0][0][0], c[1][0][0], tx), mix(c[0][1][0], c[1][1][0], tx), ty),
+               mix(mix(c[0][0][1], c[1][0][1], tx), mix(c[0][1][1], c[1][1][1], tx), ty), tz);
+}
+
+float fbm(Vec3 p) {
+    float sum = 0, amp = 0.5f;
+    for (int o = 0; o < 4; ++o) {
+        sum += amp * valueNoise(p);
+        p = p * 2.0f;
+        amp *= 0.5f;
+    }
+    return sum / 0.9375f; // normalise: 0.5 + 0.25 + 0.125 + 0.0625
+}
+} // namespace
+
+Texture Texture::image(int w, int h, std::vector<uint8_t> rgb, float repeat) {
+    Texture t;
+    t.type = TextureType::Image;
+    t.width = w;
+    t.height = h;
+    t.rgb = std::move(rgb);
+    t.scale = repeat;
+    return t;
+}
+
+Vec3 Texture::sample(const Vec3& p, float u, float v) const {
+    switch (type) {
+    case TextureType::Checker: {
+        const int i = static_cast<int>(std::floor(p.x * scale)) +
+                      static_cast<int>(std::floor(p.y * scale)) +
+                      static_cast<int>(std::floor(p.z * scale));
+        return (i & 1) ? colorB : colorA;
+    }
+    case TextureType::Noise:
+        return lerp(colorA, colorB, std::min(1.0f, std::max(0.0f, fbm(p * scale))));
+    case TextureType::Marble: {
+        const float t = 0.5f + 0.5f * std::sin(p.x * scale + 6.0f * fbm(p * scale * 0.5f));
+        return lerp(colorA, colorB, t);
+    }
+    case TextureType::Image: {
+        if (width <= 0 || height <= 0 ||
+            rgb.size() < static_cast<size_t>(width) * static_cast<size_t>(height) * 3)
+            return colorA;
+        float fu = u * scale, fv = v * scale;
+        fu -= std::floor(fu);
+        fv -= std::floor(fv);
+        // v = 0 is the bottom of the image, but image row 0 is the top.
+        const int x = std::min(width - 1, static_cast<int>(fu * width));
+        const int y = std::min(height - 1, static_cast<int>((1.0f - fv) * height));
+        const uint8_t* px = &rgb[(static_cast<size_t>(y) * width + x) * 3];
+        const float k = 1.0f / 255.0f;
+        return {px[0] * k, px[1] * k, px[2] * k};
+    }
+    }
+    return colorA;
+}
+
 void Scene::addSphere(const Sphere& s) {
     m_spheres.push_back(s);
 }
@@ -156,7 +249,7 @@ void Scene::buildNode(uint32_t nodeIndex, uint32_t begin, uint32_t end) {
 }
 
 bool Scene::intersectPrim(uint32_t ref, const Ray& ray, float tMin, float tMax, Hit& hit) const {
-    float t;
+    float t, hu, hv;
     Vec3 outward;
     int mat, light;
     if (ref & kTriangleBit) {
@@ -178,6 +271,24 @@ bool Scene::intersectPrim(uint32_t ref, const Ray& ray, float tMin, float tMax, 
             return false;
         t = dot(e2, q) * inv;
         outward = normalize(cross(e1, e2));
+        {
+            // Planar projection along the dominant axis of the face normal.
+            const Vec3 pt = ray.at(t);
+            const float ax = std::fabs(outward.x), ay = std::fabs(outward.y),
+                        az = std::fabs(outward.z);
+            if (ay >= ax && ay >= az) {
+                hu = pt.x;
+                hv = pt.z;
+            } else if (ax >= az) {
+                hu = pt.z;
+                hv = pt.y;
+            } else {
+                hu = pt.x;
+                hv = pt.y;
+            }
+            hu -= std::floor(hu);
+            hv -= std::floor(hv);
+        }
         mat = tri.material;
         light = m_triangleLight.empty() ? -1 : m_triangleLight[ref & ~kTriangleBit];
     } else {
@@ -193,6 +304,8 @@ bool Scene::intersectPrim(uint32_t ref, const Ray& ray, float tMin, float tMax, 
         if (t < tMin || t > tMax)
             t = -b + sq;
         outward = (ray.at(t) - sp.center) / sp.radius;
+        hu = 0.5f + std::atan2(outward.z, outward.x) * (0.5f * 0.31830988618f);
+        hv = 0.5f + std::asin(std::max(-1.0f, std::min(1.0f, outward.y))) * 0.31830988618f;
         mat = sp.material;
         light = m_sphereLight.empty() ? -1 : m_sphereLight[ref];
     }
@@ -205,6 +318,8 @@ bool Scene::intersectPrim(uint32_t ref, const Ray& ray, float tMin, float tMax, 
     hit.normal = hit.frontFace ? outward : -outward;
     hit.material = mat;
     hit.light = light;
+    hit.u = hu;
+    hit.v = hv;
     return true;
 }
 
