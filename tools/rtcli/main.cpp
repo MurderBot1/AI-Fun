@@ -116,7 +116,10 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "cannot write %s\n", path);
         return 1;
     }
+    const rt::RenderStats st = renderer.stats();
     std::printf("wrote %s (%dx%d, %d spp%s)\n", path, width, height, taken,
                 taken < samples ? ", stopped early: all pixels converged" : "");
+    std::printf("  %.2f s, %.2f Mpaths/s, noise estimate %.2f%%\n", st.renderSeconds,
+                st.pathsPerSecond / 1e6, st.noise * 100.0f);
     return 0;
 }

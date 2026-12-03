@@ -17,6 +17,16 @@ namespace rt {
 // Builds the default showcase scene (ground, glass/metal/diffuse spheres, a light).
 std::shared_ptr<Scene> makeDemoScene();
 
+// A snapshot of how the render is going (all since the last accumulation restart).
+struct RenderStats {
+    uint32_t samples = 0;      // completed passes
+    double renderSeconds = 0;  // wall time spent inside sampling passes
+    double lastPassMs = 0;     // duration of the most recent pass
+    double pathsPerSecond = 0; // camera paths traced per second during the last pass
+    uint64_t totalPaths = 0;   // camera paths traced so far
+    float noise = 0;           // mean relative standard error of pixel luminance (0 = clean)
+};
+
 // Progressive CPU path tracer. Each step() adds one sample per pixel to an accumulation buffer;
 // start() runs step() on a background thread so a UI can poll copyFrame().
 class Renderer {
@@ -66,6 +76,13 @@ class Renderer {
     // Samples taken by each pixel (row-major, width*height). Equal everywhere unless adaptive
     // sampling has retired some pixels. Returns the number of pixels still being sampled.
     size_t copySampleCounts(std::vector<uint32_t>& counts) const;
+    // Timing and noise numbers for a UI / log. Safe to call from any thread.
+    RenderStats stats() const;
+    // Noise estimate after each completed pass since the last restart, for a convergence graph.
+    // Long runs are decimated so this never exceeds kMaxNoiseHistory entries (each remaining entry
+    // then covers 2^k passes; `stride` reports k's step size).
+    static constexpr size_t kMaxNoiseHistory = 512;
+    uint32_t noiseHistory(std::vector<float>& history) const; // returns the stride (passes/entry)
     // Fraction of pixels (0..1) that adaptive sampling has retired; 0 when it is off.
     float convergedFraction() const { return m_convergedFraction.load(); }
     // Increments each time accumulation restarts (camera/scene/depth change) and a frame from the
@@ -119,6 +136,13 @@ class Renderer {
     std::vector<Vec3> m_scratchMean, m_scratchOut, m_scratchShown;
     uint32_t m_samples = 0;
     uint32_t m_generation = 0;
+
+    // Stats, guarded by m_mutex.
+    RenderStats m_stats;
+    std::vector<float> m_noiseHistory;
+    uint32_t m_noiseStride = 1;
+    double m_lastPassSeconds = 0;
+    uint32_t m_lastPassPaths = 0;
 
     std::atomic<float> m_convergedFraction{0.0f};
     std::atomic<uint32_t> m_publishedSamples{0};
