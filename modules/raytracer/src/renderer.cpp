@@ -87,12 +87,20 @@ void Renderer::setMaxDepth(int depth) {
     m_dirty = true;
 }
 
+void Renderer::setDirectLighting(bool enabled) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_pending.directLighting = enabled;
+    m_dirty = true;
+}
+
 void Renderer::setSampleLimit(uint32_t limit) {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_pending.sampleLimit = limit; // does not restart accumulation
 }
 
 namespace {
+constexpr float kInvPi = 0.31830988618f;
+
 float schlick(float cosine, float ior) {
     float r0 = (1.0f - ior) / (1.0f + ior);
     r0 *= r0;
@@ -100,9 +108,15 @@ float schlick(float cosine, float ior) {
 }
 } // namespace
 
-Vec3 Renderer::trace(const Scene& scene, Ray ray, int maxDepth, Rng& rng) const {
+Vec3 Renderer::trace(const Scene& scene, Ray ray, int maxDepth, bool nee, Rng& rng) const {
     Vec3 radiance{0, 0, 0};
     Vec3 throughput{1, 1, 1};
+    nee = nee && scene.lightCount() > 0;
+    // Set when the previous bounce was a light-sampled diffuse one: emission found by the BSDF ray
+    // is then weighted against the light-sampling strategy (power heuristic).
+    bool prevDiffuse = false;
+    float prevBsdfPdf = 0.0f;
+    Vec3 prevOrigin;
 
     for (int depth = 0; depth < maxDepth; ++depth) {
         Hit hit;
@@ -112,7 +126,14 @@ Vec3 Renderer::trace(const Scene& scene, Ray ray, int maxDepth, Rng& rng) const 
         }
 
         const Material& mat = scene.material(hit.material);
-        radiance += throughput * mat.emission;
+        if (prevDiffuse && hit.light >= 0) {
+            const float pl = scene.lightPdf(prevOrigin, hit.point, hit.normal, hit.light);
+            const float pb2 = prevBsdfPdf * prevBsdfPdf;
+            radiance += throughput * mat.emission * (pb2 / (pb2 + pl * pl));
+        } else {
+            radiance += throughput * mat.emission;
+        }
+        prevDiffuse = false;
 
         switch (mat.type) {
         case MaterialType::Emissive:
@@ -121,7 +142,33 @@ Vec3 Renderer::trace(const Scene& scene, Ray ray, int maxDepth, Rng& rng) const 
             Vec3 dir = hit.normal + rng.unitVector();
             if (dot(dir, dir) < 1e-8f)
                 dir = hit.normal;
-            ray = {hit.point, normalize(dir)};
+            dir = normalize(dir);
+            if (nee) {
+                LightSample ls;
+                if (scene.sampleLight(hit.point, rng, ls)) {
+                    const float cosS = dot(hit.normal, ls.direction);
+                    Hit sh;
+                    if (cosS > 0.0f && ls.pdf > 0.0f) {
+                        const bool visible =
+                            ls.distance < 1e29f
+                                ? !scene.intersect({hit.point, ls.direction}, 1e-3f,
+                                                   ls.distance * 0.999f, sh)
+                                : (scene.intersect({hit.point, ls.direction}, 1e-3f, 1e30f, sh) &&
+                                   sh.light == ls.light);
+                        if (visible) {
+                            const float pb = cosS * kInvPi;
+                            const float pl2 = ls.pdf * ls.pdf;
+                            const float w = pl2 / (pl2 + pb * pb);
+                            radiance += throughput * mat.albedo * ls.radiance *
+                                        (cosS * kInvPi * w / ls.pdf);
+                        }
+                    }
+                }
+                prevDiffuse = true;
+                prevBsdfPdf = std::max(dot(hit.normal, dir), 0.0f) * kInvPi;
+                prevOrigin = hit.point;
+            }
+            ray = {hit.point, dir};
             throughput = throughput * mat.albedo;
             break;
         }
@@ -161,7 +208,7 @@ Vec3 Renderer::trace(const Scene& scene, Ray ray, int maxDepth, Rng& rng) const 
     return radiance;
 }
 
-void Renderer::renderRows(const Scene& scene, const Camera& camera, int maxDepth,
+void Renderer::renderRows(const Scene& scene, const Camera& camera, int maxDepth, bool nee,
                           uint32_t sampleIndex, std::atomic<int>& nextRow) {
     const float aspect = static_cast<float>(m_width) / static_cast<float>(m_height);
     for (int y = nextRow++; y < m_height; y = nextRow++) {
@@ -170,7 +217,7 @@ void Renderer::renderRows(const Scene& scene, const Camera& camera, int maxDepth
             Rng rng(pixel * 0x9E3779B97F4A7C15ULL + sampleIndex, pixel);
             const float u = (x + rng.nextFloat()) / m_width;
             const float v = 1.0f - (y + rng.nextFloat()) / m_height; // image row 0 is the top
-            Vec3 c = trace(scene, camera.getRay(u, v, aspect, rng), maxDepth, rng);
+            Vec3 c = trace(scene, camera.getRay(u, v, aspect, rng), maxDepth, nee, rng);
             // Clamp fireflies and reject NaNs from degenerate paths.
             if (!(c.x == c.x && c.y == c.y && c.z == c.z))
                 c = {0, 0, 0};
@@ -204,9 +251,11 @@ bool Renderer::step() {
     std::vector<std::thread> pool;
     for (int i = 1; i < workers; ++i)
         pool.emplace_back([&] {
-            renderRows(*m_active.scene, m_active.camera, m_active.maxDepth, m_samples, nextRow);
+            renderRows(*m_active.scene, m_active.camera, m_active.maxDepth, m_active.directLighting,
+                       m_samples, nextRow);
         });
-    renderRows(*m_active.scene, m_active.camera, m_active.maxDepth, m_samples, nextRow);
+    renderRows(*m_active.scene, m_active.camera, m_active.maxDepth, m_active.directLighting,
+               m_samples, nextRow);
     for (auto& t : pool)
         t.join();
 

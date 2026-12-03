@@ -32,6 +32,9 @@ class Renderer {
     void setScene(std::shared_ptr<const Scene> scene);
     void setCamera(const Camera& camera);
     void setMaxDepth(int depth);
+    // Next-event estimation (explicit light sampling with MIS) on diffuse surfaces. On by default;
+    // converges to the same image as plain path tracing, just with far less noise.
+    void setDirectLighting(bool enabled);
     // Stop accumulating once this many samples exist (0 = unlimited).
     void setSampleLimit(uint32_t limit);
 
@@ -53,12 +56,13 @@ class Renderer {
         std::shared_ptr<const Scene> scene;
         Camera camera;
         int maxDepth = 8;
+        bool directLighting = true;
         uint32_t sampleLimit = 0;
     };
 
-    Vec3 trace(const Scene& scene, Ray ray, int maxDepth, Rng& rng) const;
-    void renderRows(const Scene& scene, const Camera& camera, int maxDepth, uint32_t sampleIndex,
-                    std::atomic<int>& nextRow);
+    Vec3 trace(const Scene& scene, Ray ray, int maxDepth, bool nee, Rng& rng) const;
+    void renderRows(const Scene& scene, const Camera& camera, int maxDepth, bool nee,
+                    uint32_t sampleIndex, std::atomic<int>& nextRow);
     void publish();
 
     int m_width, m_height, m_threads;
