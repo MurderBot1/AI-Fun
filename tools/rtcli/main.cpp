@@ -1,6 +1,7 @@
 // Headless renderer: rtcli [--denoise] [--adaptive THRESHOLD] [--no-nee] [--scene
-// showcase|cornell|glass] [--obj model.obj] [--load scene.json] [--save scene.json] [width height
-// samples output.ppm|png]
+// showcase|cornell|glass] [--obj model.obj] [--gltf model.gltf|glb] [--load scene.json] [--save
+// scene.json] [width height samples output.ppm|png]
+#include "raytracer/gltf.h"
 #include "raytracer/image_io.h"
 #include "raytracer/obj.h"
 #include "raytracer/presets.h"
@@ -18,6 +19,7 @@ int main(int argc, char** argv) {
     bool denoise = false, nee = true;
     rt::ScenePreset preset = rt::ScenePreset::Showcase;
     const char* objPath = nullptr;
+    const char* gltfPath = nullptr;
     const char* loadPath = nullptr;
     const char* savePath = nullptr;
     float adaptive = 0.0f;
@@ -59,6 +61,8 @@ int main(int argc, char** argv) {
             loadPath = argv[++i];
         else if (i > 0 && std::strcmp(argv[i], "--save") == 0 && i + 1 < argc)
             savePath = argv[++i];
+        else if (i > 0 && std::strcmp(argv[i], "--gltf") == 0 && i + 1 < argc)
+            gltfPath = argv[++i];
         else if (i > 0 && std::strcmp(argv[i], "--obj") == 0 && i + 1 < argc)
             objPath = argv[++i];
         else
@@ -102,6 +106,18 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "cannot load %s: %s\n", objPath, r.error.c_str());
             return 1;
         }
+        scene->build();
+    }
+    if (gltfPath) { // same placement as --obj: 2 units tall, centred, resting on the floor
+        rt::GltfOptions opt;
+        opt.fitHeight = 2.0f;
+        const rt::GltfResult r = rt::loadGltfFile(gltfPath, *scene, opt);
+        if (!r.ok) {
+            std::fprintf(stderr, "cannot load %s: %s\n", gltfPath, r.error.c_str());
+            return 1;
+        }
+        for (const std::string& w : r.warnings)
+            std::fprintf(stderr, "warning: %s\n", w.c_str());
         scene->build();
     }
     if (sunElevation >= 0.0f) {
