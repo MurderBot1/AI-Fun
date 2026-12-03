@@ -1,4 +1,5 @@
 #include "doctest/doctest.h"
+#include "raytracer/base64.h"
 #include "raytracer/presets.h"
 #include "raytracer/renderer.h"
 
@@ -90,6 +91,11 @@ void checkGolden(rt::ScenePreset preset) {
                  rt::presetId(preset), mae, worst);
     if (mae >= 6.0 ||
         worst >= 40.0) { // diagnostics for other platforms: signed green diff per block
+        std::vector<uint8_t> rgb;
+        for (size_t i = 0; i < got.size(); i += 4)
+            rgb.insert(rgb.end(), got.begin() + i, got.begin() + i + 3);
+        std::fprintf(stderr, "GOLDEN_GOT_BASE64 %s %s\n", rt::presetId(preset),
+                     rt::base64Encode(rgb).c_str());
         std::fprintf(stderr, "signed green block differences (got - golden), %d per row:\n", bw);
         for (size_t i = 0; i < blockDiff.size(); ++i)
             std::fprintf(stderr, "%5.0f%s", blockDiff[i], (i + 1) % bw == 0 ? "\n" : "");
