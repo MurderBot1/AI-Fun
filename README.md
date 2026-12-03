@@ -13,6 +13,7 @@ initialises a Vulkan instance when a Vulkan loader is available.
   - `vulkan` – Vulkan backend (instance/device/swapchain/frame loop, texture upload; loaded with volk)
   - `ui` – Dear ImGui on top of GLFW + the Vulkan backend
   - `audio` – miniaudio engine wrapper (volume, test tone, file playback); degrades to a no-op without a device
+- `tools/rtbench` – micro benchmarks (BVH build, rays/s, samples/s per preset); `--quick` for CI
 - `tools/rtcli` – headless renderer that writes a PPM: `rtcli [--denoise] [--no-nee] [--scene showcase|cornell|glass] [--tonemap clamp|reinhard|aces] [--bloom N] [--sun ELEV_DEG] [--hdr map.hdr] [--obj model.obj] [width height samples out.ppm]`
 - `tests/` – doctest unit tests (math, BVH vs brute force, renderer determinism, audio/Vulkan failure paths)
 - `vendor/` – submodules: GLFW, Vulkan-Headers, volk, Dear ImGui, miniaudio, doctest
@@ -32,7 +33,7 @@ Linux needs `libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev`.
 
 ## CI
 - `format.yml` – clang-format check
-- `build.yml` – Linux / macOS / Windows builds + unit tests + rtcli smoke render
+- `build.yml` – Linux / macOS / Windows builds + unit tests + rtcli smoke render + informational `rtbench --quick` in the job summary
 - `release.yml` – push to `dev` or `dev/**` publishes a GitHub release with binaries, then runs the Linux build
   under Xvfb with software Vulkan (lavapipe), records it with ffmpeg and attaches `demo.mp4`/`demo.gif` to the release
 

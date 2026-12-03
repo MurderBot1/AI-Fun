@@ -64,6 +64,12 @@ jobs:
           "$out/rtcli" 64 36 2 smoke.ppm
           test -s smoke.ppm
 
+      - name: Benchmark (informational)
+        shell: bash
+        run: |
+          out=$(ls -d bin/Release-*)
+          { echo "### Benchmark (${{ runner.os }})"; echo '```'; "$out/rtbench" --quick; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: Package
         shell: bash
         run: |

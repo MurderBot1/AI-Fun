@@ -52,6 +52,16 @@ project "rtcli"
         links { "pthread" }
     filter {}
 
+project "rtbench"
+    kind "ConsoleApp"
+    location "build/tools"
+    files { "tools/rtbench/**.cpp" }
+    links { "raytracer" }
+    includedirs { "modules/raytracer/include" }
+    filter "system:linux"
+        links { "pthread" }
+    filter {}
+
 project "tests"
     kind "ConsoleApp"
     location "build/tests"
