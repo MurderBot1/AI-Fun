@@ -110,6 +110,9 @@ class Scene {
     const std::vector<Material>& materials() const { return m_materials; }
     const std::vector<Texture>& textures() const { return m_textures; }
     const std::vector<Sphere>& spheres() const { return m_spheres; }
+    // Mutable access for editors; call build() on the scene afterwards (and never while rendering).
+    std::vector<Material>& editMaterials() { return m_materials; }
+    std::vector<Sphere>& editSpheres() { return m_spheres; }
     const std::vector<Triangle>& triangles() const { return m_triangles; }
 
     // Where the HDRI came from (informational: saved scene files reload it from this path).

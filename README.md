@@ -4,7 +4,7 @@ C++17 project built with [Premake](https://premake.github.io/). The executable o
 initialises a Vulkan instance when a Vulkan loader is available.
 
 ## Layout
-- `app/` – the executable: a Vulkan window that shows a live path-traced image with an ImGui control panel
+- `app/` – the executable: a Vulkan window that shows a live path-traced image with an ImGui control panel and a scene editor (spheres, materials, save/load `scene.json`)
 - `modules/<name>/include` (`.h`) and `modules/<name>/src` (`.cpp`), each with a `premake5.lua`
   - `raytracer` – CPU path tracer (binned-SAH BVH with front-to-back traversal, adaptive per-pixel sampling, render stats, free-fly camera with bookmarks, spheres/triangles, diffuse/metal/glass/emissive, thin-lens camera,
     progressive multi-threaded renderer, next-event estimation with MIS for sphere/triangle lights, variance-guided à-trous denoiser for the

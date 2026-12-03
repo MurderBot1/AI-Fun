@@ -63,3 +63,17 @@ TEST_CASE("missing HDRI degrades to a warning") {
     CHECK(r.ok);
     CHECK(r.warnings.size() == 1);
 }
+
+TEST_CASE("an edited copy of a scene rebuilds without touching the original") {
+    auto original = makePresetScene(ScenePreset::Showcase);
+    Scene copy(*original);
+    const Sphere before = original->spheres()[0];
+    copy.editSpheres()[0].radius = before.radius * 2.0f;
+    copy.editMaterials()[0].roughness = 0.9f;
+    copy.build();
+    CHECK(original->spheres()[0].radius == before.radius);
+    CHECK(copy.spheres()[0].radius == before.radius * 2.0f);
+    Hit h;
+    const Ray ray{copy.spheres()[0].center + Vec3{0, 0, 10}, Vec3{0, 0, -1}};
+    CHECK(copy.intersect(ray, 1e-3f, 1e9f, h));
+}
