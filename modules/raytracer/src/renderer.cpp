@@ -61,7 +61,12 @@ Renderer::Renderer(int width, int height, int threads)
     : m_width(std::max(1, width)), m_height(std::max(1, height)) {
     m_threads =
         threads > 0 ? threads : static_cast<int>(std::max(1u, std::thread::hardware_concurrency()));
-    m_accum.assign(static_cast<size_t>(m_width) * m_height, Vec3{});
+    const size_t n = static_cast<size_t>(m_width) * m_height;
+    m_accum.assign(n, Vec3{});
+    m_accumLumSq.assign(n, 0.0f);
+    m_guideAccum.albedo.assign(n, Vec3{});
+    m_guideAccum.normal.assign(n, Vec3{});
+    m_guideAccum.depth.assign(n, 0.0f);
     m_frame.assign(static_cast<size_t>(m_width) * m_height * 4, 0);
 }
 
@@ -93,6 +98,18 @@ void Renderer::setDirectLighting(bool enabled) {
     m_dirty = true;
 }
 
+void Renderer::setDenoise(bool enabled) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_pending.denoise = enabled;
+    m_republish = true; // display-only: no need to restart accumulation
+}
+
+void Renderer::setDenoiseParams(const DenoiseParams& params) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_pending.denoiseParams = params;
+    m_republish = true;
+}
+
 void Renderer::setSampleLimit(uint32_t limit) {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_pending.sampleLimit = limit; // does not restart accumulation
@@ -108,7 +125,8 @@ float schlick(float cosine, float ior) {
 }
 } // namespace
 
-Vec3 Renderer::trace(const Scene& scene, Ray ray, int maxDepth, bool nee, Rng& rng) const {
+Vec3 Renderer::trace(const Scene& scene, Ray ray, int maxDepth, bool nee, Rng& rng,
+                     FirstHit& first) const {
     Vec3 radiance{0, 0, 0};
     Vec3 throughput{1, 1, 1};
     nee = nee && scene.lightCount() > 0;
@@ -121,11 +139,26 @@ Vec3 Renderer::trace(const Scene& scene, Ray ray, int maxDepth, bool nee, Rng& r
     for (int depth = 0; depth < maxDepth; ++depth) {
         Hit hit;
         if (!scene.intersect(ray, 1e-3f, 1e30f, hit)) {
+            if (depth == 0) {
+                first.albedo = {1, 1, 1};
+                first.normal = -ray.direction;
+                first.depth = 1e4f;
+            }
             radiance += throughput * scene.sky(ray.direction);
             break;
         }
 
         const Material& mat = scene.material(hit.material);
+        if (depth == 0) {
+            first.depth = hit.t;
+            if (mat.type == MaterialType::Lambertian) {
+                first.albedo = mat.albedo;
+                first.normal = hit.normal;
+            } else if (mat.type == MaterialType::Emissive) {
+                first.albedo = {1, 1, 1};
+                first.normal = hit.normal;
+            } // metal / glass: normal stays zero = not filtered
+        }
         if (prevDiffuse && hit.light >= 0) {
             const float pl = scene.lightPdf(prevOrigin, hit.point, hit.normal, hit.light);
             const float pb2 = prevBsdfPdf * prevBsdfPdf;
@@ -217,7 +250,11 @@ void Renderer::renderRows(const Scene& scene, const Camera& camera, int maxDepth
             Rng rng(pixel * 0x9E3779B97F4A7C15ULL + sampleIndex, pixel);
             const float u = (x + rng.nextFloat()) / m_width;
             const float v = 1.0f - (y + rng.nextFloat()) / m_height; // image row 0 is the top
-            Vec3 c = trace(scene, camera.getRay(u, v, aspect, rng), maxDepth, nee, rng);
+            FirstHit first;
+            Vec3 c = trace(scene, camera.getRay(u, v, aspect, rng), maxDepth, nee, rng, first);
+            m_guideAccum.albedo[pixel] += first.albedo;
+            m_guideAccum.normal[pixel] += first.normal;
+            m_guideAccum.depth[pixel] += first.depth;
             // Clamp fireflies and reject NaNs from degenerate paths.
             if (!(c.x == c.x && c.y == c.y && c.z == c.z))
                 c = {0, 0, 0};
@@ -225,26 +262,41 @@ void Renderer::renderRows(const Scene& scene, const Camera& camera, int maxDepth
             if (m > 12.0f)
                 c = c * (12.0f / m);
             m_accum[pixel] += c;
+            const float lum = 0.2126f * c.x + 0.7152f * c.y + 0.0722f * c.z;
+            m_accumLumSq[pixel] += lum * lum;
         }
     }
 }
 
 bool Renderer::step() {
+    bool republish = false;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         m_active.sampleLimit = m_pending.sampleLimit;
+        // Display-only settings take effect immediately, without restarting accumulation.
+        m_active.denoise = m_pending.denoise;
+        m_active.denoiseParams = m_pending.denoiseParams;
+        republish = m_republish;
+        m_republish = false;
         if (m_dirty) {
             m_active = m_pending;
             m_dirty = false;
             std::fill(m_accum.begin(), m_accum.end(), Vec3{});
+            std::fill(m_accumLumSq.begin(), m_accumLumSq.end(), 0.0f);
+            std::fill(m_guideAccum.albedo.begin(), m_guideAccum.albedo.end(), Vec3{});
+            std::fill(m_guideAccum.normal.begin(), m_guideAccum.normal.end(), Vec3{});
+            std::fill(m_guideAccum.depth.begin(), m_guideAccum.depth.end(), 0.0f);
             m_samples = 0;
             ++m_generation;
         }
     }
     if (!m_active.scene)
         return false;
-    if (m_active.sampleLimit != 0 && m_samples >= m_active.sampleLimit)
+    if (m_active.sampleLimit != 0 && m_samples >= m_active.sampleLimit) {
+        if (republish && m_samples > 0)
+            publish();
         return false;
+    }
 
     std::atomic<int> nextRow{0};
     const int workers = std::min(m_threads, m_height);
@@ -266,9 +318,42 @@ bool Renderer::step() {
 
 void Renderer::publish() {
     const float inv = 1.0f / static_cast<float>(m_samples);
+    const size_t n = m_accum.size();
+    m_scratchMean.resize(n);
+    for (size_t i = 0; i < n; ++i)
+        m_scratchMean[i] = m_accum[i] * inv;
+
+    const std::vector<Vec3>* shown = &m_scratchMean;
+    if (m_active.denoise) {
+        GuideBuffers g;
+        g.albedo.resize(n);
+        g.normal.resize(n);
+        g.depth.resize(n);
+        g.variance.resize(n);
+        for (size_t i = 0; i < n; ++i) {
+            g.albedo[i] = m_guideAccum.albedo[i] * inv;
+            g.depth[i] = m_guideAccum.depth[i] * inv;
+            const Vec3 m = m_scratchMean[i];
+            const float meanLum = 0.2126f * m.x + 0.7152f * m.y + 0.0722f * m.z;
+            // Var(mean) = sample variance / N; needs at least two samples to mean anything.
+            g.variance[i] = m_samples > 1
+                                ? std::max(0.0f, m_accumLumSq[i] * inv - meanLum * meanLum) /
+                                      static_cast<float>(m_samples - 1)
+                                : 1e4f;
+            // Averaged normals shrink where samples disagree; a mostly-mirror pixel (or edge mix)
+            // ends up short and is left unfiltered.
+            const Vec3 nm = m_guideAccum.normal[i] * inv;
+            const float len = length(nm);
+            g.normal[i] = len < 0.5f ? Vec3{0, 0, 0} : nm / len;
+        }
+        denoise(m_scratchMean, g, m_width, m_height, m_samples, m_active.denoiseParams,
+                m_scratchOut);
+        shown = &m_scratchOut;
+    }
+
     std::lock_guard<std::mutex> lock(m_mutex);
-    for (size_t i = 0; i < m_accum.size(); ++i) {
-        const Vec3 c = m_accum[i] * inv;
+    for (size_t i = 0; i < n; ++i) {
+        const Vec3 c = (*shown)[i];
         for (int ch = 0; ch < 3; ++ch) {
             const float v = std::min(1.0f, std::max(0.0f, c[ch]));
             m_frame[i * 4 + ch] = static_cast<uint8_t>(std::pow(v, 1.0f / 2.2f) * 255.0f + 0.5f);

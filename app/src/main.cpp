@@ -69,6 +69,8 @@ int main(int argc, char** argv) {
         uint32_t uploadedSamples = 0;
         int maxDepth = 8;
         int sampleLimit = 0;
+        bool directLighting = true;
+        bool denoise = false;
         float volume = 0.5f;
         bool tone = false;
         float toneHz = 440.0f;
@@ -186,6 +188,10 @@ int main(int argc, char** argv) {
             ImGui::Separator();
             if (ImGui::SliderInt("Max bounces", &maxDepth, 1, 16))
                 renderer.setMaxDepth(maxDepth);
+            if (ImGui::Checkbox("Next-event estimation", &directLighting))
+                renderer.setDirectLighting(directLighting);
+            if (ImGui::Checkbox("Denoise", &denoise))
+                renderer.setDenoise(denoise);
             if (ImGui::SliderInt("Sample limit (0 = off)", &sampleLimit, 0, 2048))
                 renderer.setSampleLimit(static_cast<uint32_t>(sampleLimit));
             cameraChanged |= ImGui::SliderFloat("FOV", &orbit.fov, 10.0f, 90.0f);

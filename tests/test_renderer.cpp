@@ -260,3 +260,73 @@ TEST_CASE("Scene collects emissive primitives as lights") {
     inside.build();
     CHECK_FALSE(inside.sampleLight({0, 0, 0}, rng, ls));
 }
+
+TEST_CASE("Denoiser lowers error against a converged reference and keeps the mean") {
+    auto scene = litFloor(false);
+    auto render = [&](bool nee, bool denoiseOn, int spp) {
+        Renderer r(32, 20, 2);
+        r.setScene(scene);
+        r.setCamera(floorCamera());
+        r.setDirectLighting(nee);
+        r.setDenoise(denoiseOn);
+        for (int i = 0; i < spp; ++i)
+            r.step();
+        std::vector<uint8_t> img;
+        r.copyFrame(img);
+        return img;
+    };
+    const auto reference = render(true, false, 1500);
+    // Very noisy plain path tracing: the filter has a lot to remove.
+    const auto raw = render(false, false, 16);
+    const auto filtered = render(false, true, 16);
+    CHECK(rmsError(filtered, reference) < rmsError(raw, reference) * 0.6);
+    // Filtering must not darken/brighten the image: it should land nearer the true brightness.
+    const double ref = meanBrightness(reference);
+    CHECK(std::fabs(meanBrightness(filtered) - ref) < std::fabs(meanBrightness(raw) - ref));
+    CHECK(meanBrightness(filtered) == doctest::Approx(ref).epsilon(0.2));
+    // Already-clean NEE output is not made worse.
+    CHECK(rmsError(render(true, true, 4), reference) <=
+          rmsError(render(true, false, 4), reference) * 1.02);
+}
+
+TEST_CASE("Toggling the denoiser republishes without restarting accumulation") {
+    Renderer r(16, 16, 1);
+    r.setScene(litFloor(false));
+    r.setCamera(floorCamera());
+    r.step();
+    r.step();
+    std::vector<uint8_t> before, after;
+    r.copyFrame(before);
+    const uint32_t gen = r.publishedGeneration();
+    r.setDenoise(true);
+    r.step();
+    CHECK(r.sampleCount() == 3); // kept accumulating
+    CHECK(r.publishedGeneration() == gen);
+    r.setSampleLimit(3);
+    r.setDenoise(false); // limit reached: the display still updates
+    r.step();
+    CHECK(r.sampleCount() == 3);
+    r.copyFrame(after);
+    CHECK(after.size() == before.size());
+}
+
+TEST_CASE("Denoiser keeps hard edges between different surfaces") {
+    // Left half: bright wall, right half: dark wall, different normals/depth guides.
+    const int w = 16, h = 8;
+    GuideBuffers g;
+    std::vector<Vec3> color;
+    Rng rng(7);
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x) {
+            const bool left = x < w / 2;
+            const float base = left ? 0.8f : 0.1f;
+            color.push_back(Vec3{base, base, base} * (0.8f + 0.4f * rng.nextFloat()));
+            g.albedo.push_back({1, 1, 1});
+            g.normal.push_back(left ? Vec3{0, 0, 1} : Vec3{1, 0, 0});
+            g.depth.push_back(left ? 2.0f : 4.0f);
+        }
+    std::vector<Vec3> out;
+    denoise(color, g, w, h, 4, DenoiseParams{}, out);
+    CHECK(out[3 * w + 7].x > 0.6f);  // just left of the edge stays bright
+    CHECK(out[3 * w + 8].x < 0.25f); // just right of the edge stays dark
+}
