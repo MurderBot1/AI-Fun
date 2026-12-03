@@ -2,6 +2,7 @@
 #include "demo_director.h"
 #include "glfw/window.h"
 #include "options.h"
+#include "raytracer/camera_rig.h"
 #include "raytracer/image_io.h"
 #include "raytracer/orbit_camera.h"
 #include "raytracer/presets.h"
@@ -63,7 +64,29 @@ int main(int argc, char** argv) {
         rt::Renderer renderer(renderWidth, renderHeight);
         renderer.setScene(rt::makeDemoScene());
         rt::OrbitCamera orbit;
-        renderer.setCamera(orbit.toCamera());
+        rt::FlyCamera fly;
+        bool flyMode = false;
+        // Whichever camera is active produces the renderer's camera; the other follows when the
+        // mode is switched (orbit <-> fly keep the same view).
+        auto currentCamera = [&] { return flyMode ? fly.toCamera() : orbit.toCamera(); };
+        auto setMode = [&](bool wantFly) {
+            if (wantFly == flyMode)
+                return;
+            if (wantFly)
+                fly = rt::FlyCamera::fromCamera(orbit.toCamera());
+            else
+                orbit = rt::orbitFromCamera(fly.toCamera());
+            flyMode = wantFly;
+        };
+        auto applyCamera = [&](const rt::Camera& cam) { // jump to a stored view in either mode
+            orbit = rt::orbitFromCamera(cam);
+            fly = rt::FlyCamera::fromCamera(cam);
+        };
+        rt::CameraBookmarks bookmarks;
+        const char* bookmarkFile = "bookmarks.txt";
+        bookmarks.loadFile(bookmarkFile);
+        char bookmarkName[rt::CameraBookmarks::kMaxNameLength + 1] = "view";
+        renderer.setCamera(currentCamera());
         if (options.demo) // stop accumulating once a frame has converged
             renderer.setSampleLimit(options.demoSamples);
         renderer.start();
@@ -143,11 +166,31 @@ int main(int argc, char** argv) {
             bool cameraChanged = false;
             if (!options.demo && !io.WantCaptureMouse) {
                 if (ImGui::IsMouseDown(ImGuiMouseButton_Right)) {
-                    orbit.rotate(-io.MouseDelta.x * 0.005f, io.MouseDelta.y * 0.005f);
+                    if (flyMode)
+                        fly.look(-io.MouseDelta.x * 0.004f, -io.MouseDelta.y * 0.004f);
+                    else
+                        orbit.rotate(-io.MouseDelta.x * 0.005f, io.MouseDelta.y * 0.005f);
                     cameraChanged |= io.MouseDelta.x != 0.0f || io.MouseDelta.y != 0.0f;
                 }
                 if (io.MouseWheel != 0.0f) {
-                    orbit.zoom(1.0f - io.MouseWheel * 0.1f);
+                    if (flyMode)
+                        fly.move(io.MouseWheel * 0.5f, 0.0f, 0.0f);
+                    else
+                        orbit.zoom(1.0f - io.MouseWheel * 0.1f);
+                    cameraChanged = true;
+                }
+            }
+            // WASD to fly, Q/E down/up, Shift = faster (fly mode, when no text box has focus).
+            if (!options.demo && flyMode && !io.WantCaptureKeyboard) {
+                const float speed = (io.KeyShift ? 12.0f : 4.0f) * dt;
+                const float fwd = (ImGui::IsKeyDown(ImGuiKey_W) ? 1.0f : 0.0f) -
+                                  (ImGui::IsKeyDown(ImGuiKey_S) ? 1.0f : 0.0f);
+                const float side = (ImGui::IsKeyDown(ImGuiKey_D) ? 1.0f : 0.0f) -
+                                   (ImGui::IsKeyDown(ImGuiKey_A) ? 1.0f : 0.0f);
+                const float up = (ImGui::IsKeyDown(ImGuiKey_E) ? 1.0f : 0.0f) -
+                                 (ImGui::IsKeyDown(ImGuiKey_Q) ? 1.0f : 0.0f);
+                if (fwd != 0.0f || side != 0.0f || up != 0.0f) {
+                    fly.move(fwd * speed, side * speed, up * speed);
                     cameraChanged = true;
                 }
             }
@@ -219,6 +262,7 @@ int main(int argc, char** argv) {
                         presetIndex = i;
                         rebuildScene();
                         orbit = rt::presetCamera(preset);
+                        fly = rt::FlyCamera::fromCamera(orbit.toCamera());
                         cameraChanged = true;
                     }
                 }
@@ -251,9 +295,20 @@ int main(int argc, char** argv) {
             }
             if (ImGui::SliderInt("Sample limit (0 = off)", &sampleLimit, 0, 2048))
                 renderer.setSampleLimit(static_cast<uint32_t>(sampleLimit));
-            cameraChanged |= ImGui::SliderFloat("FOV", &orbit.fov, 10.0f, 90.0f);
-            cameraChanged |= ImGui::SliderFloat("Aperture", &orbit.aperture, 0.0f, 1.0f);
-            cameraChanged |= ImGui::SliderFloat("Focus distance", &orbit.focus, 1.0f, 30.0f);
+            {
+                bool fly_ = flyMode;
+                if (ImGui::RadioButton("Orbit", !fly_))
+                    setMode(false);
+                ImGui::SameLine();
+                if (ImGui::RadioButton("Free-fly", fly_))
+                    setMode(true);
+            }
+            cameraChanged |=
+                ImGui::SliderFloat("FOV", flyMode ? &fly.fov : &orbit.fov, 10.0f, 90.0f);
+            cameraChanged |= ImGui::SliderFloat(
+                "Aperture", flyMode ? &fly.aperture : &orbit.aperture, 0.0f, 1.0f);
+            cameraChanged |= ImGui::SliderFloat("Focus distance",
+                                                flyMode ? &fly.focus : &orbit.focus, 1.0f, 30.0f);
             if (ImGui::Button("Save screenshot")) {
                 std::vector<uint8_t> shot;
                 const uint32_t spp = renderer.copyFrame(shot);
@@ -267,10 +322,36 @@ int main(int argc, char** argv) {
                 ImGui::TextDisabled("%s", lastShot.c_str());
             if (ImGui::Button("Restart accumulation"))
                 cameraChanged = true;
-            ImGui::TextDisabled("Right-drag: orbit   Wheel: zoom");
+            ImGui::TextDisabled(
+                flyMode ? "Right-drag: look   WASD/QE: fly (Shift = fast)   Wheel: dolly"
+                        : "Right-drag: orbit   Wheel: zoom");
+            if (ImGui::CollapsingHeader("Camera bookmarks")) {
+                ImGui::InputText("Name", bookmarkName, sizeof bookmarkName);
+                if (ImGui::Button("Save view")) {
+                    if (bookmarks.save(bookmarkName, currentCamera()))
+                        bookmarks.saveFile(bookmarkFile);
+                }
+                std::string toRemove;
+                for (const rt::Bookmark& b : bookmarks.all()) {
+                    ImGui::PushID(b.name.c_str());
+                    if (ImGui::Button(b.name.c_str())) {
+                        applyCamera(b.camera);
+                        cameraChanged = true;
+                    }
+                    ImGui::SameLine();
+                    if (ImGui::SmallButton("x"))
+                        toRemove = b.name;
+                    ImGui::PopID();
+                }
+                if (!toRemove.empty() && bookmarks.remove(toRemove))
+                    bookmarks.saveFile(bookmarkFile);
+            }
             ImGui::End();
 
-            ImGui::SetNextWindowPos(ImVec2(12, 300), ImGuiCond_FirstUseEver);
+            // Secondary windows hug the right edge: the main panel on the left keeps growing and
+            // must never be overlapped by them.
+            ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - 12.0f, 12.0f), ImGuiCond_FirstUseEver,
+                                    ImVec2(1.0f, 0.0f));
             ImGui::Begin("Audio", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
             ImGui::Text("Device: %s", audio.ok() ? "ready" : "unavailable");
             if (ImGui::SliderFloat("Volume", &volume, 0.0f, 1.0f))
@@ -282,7 +363,7 @@ int main(int argc, char** argv) {
             ImGui::End();
 
             if (cameraChanged)
-                renderer.setCamera(orbit.toCamera());
+                renderer.setCamera(currentCamera());
 
             // Interactive mode shows the progressively refining image; demo mode only shows
             // finished frames (uploaded above).
