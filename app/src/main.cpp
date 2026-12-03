@@ -3,6 +3,7 @@
 #include "glfw/window.h"
 #include "options.h"
 #include "raytracer/orbit_camera.h"
+#include "raytracer/presets.h"
 #include "raytracer/renderer.h"
 #include "ui/layer.h"
 #include "vulkan_backend/backend.h"
@@ -69,6 +70,7 @@ int main(int argc, char** argv) {
         uint32_t uploadedSamples = 0;
         int maxDepth = 8;
         int sampleLimit = 0;
+        int presetIndex = 0;
         bool directLighting = true;
         bool denoise = false;
         float volume = 0.5f;
@@ -188,6 +190,20 @@ int main(int argc, char** argv) {
             ImGui::Separator();
             if (ImGui::SliderInt("Max bounces", &maxDepth, 1, 16))
                 renderer.setMaxDepth(maxDepth);
+            if (ImGui::BeginCombo("Scene",
+                                  rt::presetName(static_cast<rt::ScenePreset>(presetIndex)))) {
+                for (int i = 0; i < rt::kScenePresetCount; ++i) {
+                    const auto preset = static_cast<rt::ScenePreset>(i);
+                    if (ImGui::Selectable(rt::presetName(preset), i == presetIndex) &&
+                        i != presetIndex) {
+                        presetIndex = i;
+                        renderer.setScene(rt::makePresetScene(preset));
+                        orbit = rt::presetCamera(preset);
+                        cameraChanged = true;
+                    }
+                }
+                ImGui::EndCombo();
+            }
             if (ImGui::Checkbox("Next-event estimation", &directLighting))
                 renderer.setDirectLighting(directLighting);
             if (ImGui::Checkbox("Denoise", &denoise))
