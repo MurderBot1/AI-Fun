@@ -8,7 +8,7 @@ initialises a Vulkan instance when a Vulkan loader is available.
 - `modules/<name>/include` (`.h`) and `modules/<name>/src` (`.cpp`), each with a `premake5.lua`
   - `raytracer` – CPU path tracer (BVH, spheres/triangles, diffuse/metal/glass/emissive, thin-lens camera,
     progressive multi-threaded renderer, next-event estimation with MIS for sphere/triangle lights, variance-guided à-trous denoiser for the
-    displayed frame, preset scenes: showcase / Cornell box / glass gallery, Wavefront OBJ loader, Reinhard/ACES tone mapping, exposure and bloom). No GPU or window needed.
+    displayed frame, preset scenes: showcase / Cornell box / glass gallery, Wavefront OBJ loader, Reinhard/ACES tone mapping, exposure and bloom, procedural and image textures). No GPU or window needed.
   - `glfw` – window wrapper around GLFW
   - `vulkan` – Vulkan backend (instance/device/swapchain/frame loop, texture upload; loaded with volk)
   - `ui` – Dear ImGui on top of GLFW + the Vulkan backend

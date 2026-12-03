@@ -158,7 +158,7 @@ Vec3 Renderer::trace(const Scene& scene, Ray ray, int maxDepth, bool nee, Rng& r
         if (depth == 0) {
             first.depth = hit.t;
             if (mat.type == MaterialType::Lambertian) {
-                first.albedo = mat.albedo;
+                first.albedo = scene.albedoAt(hit);
                 first.normal = hit.normal;
             } else if (mat.type == MaterialType::Emissive) {
                 first.albedo = {1, 1, 1};
@@ -178,6 +178,7 @@ Vec3 Renderer::trace(const Scene& scene, Ray ray, int maxDepth, bool nee, Rng& r
         case MaterialType::Emissive:
             return radiance;
         case MaterialType::Lambertian: {
+            const Vec3 albedo = scene.albedoAt(hit);
             Vec3 dir = hit.normal + rng.unitVector();
             if (dot(dir, dir) < 1e-8f)
                 dir = hit.normal;
@@ -198,8 +199,8 @@ Vec3 Renderer::trace(const Scene& scene, Ray ray, int maxDepth, bool nee, Rng& r
                             const float pb = cosS * kInvPi;
                             const float pl2 = ls.pdf * ls.pdf;
                             const float w = pl2 / (pl2 + pb * pb);
-                            radiance += throughput * mat.albedo * ls.radiance *
-                                        (cosS * kInvPi * w / ls.pdf);
+                            radiance +=
+                                throughput * albedo * ls.radiance * (cosS * kInvPi * w / ls.pdf);
                         }
                     }
                 }
@@ -208,15 +209,16 @@ Vec3 Renderer::trace(const Scene& scene, Ray ray, int maxDepth, bool nee, Rng& r
                 prevOrigin = hit.point;
             }
             ray = {hit.point, dir};
-            throughput = throughput * mat.albedo;
+            throughput = throughput * albedo;
             break;
         }
         case MaterialType::Metal: {
+            const Vec3 albedo = scene.albedoAt(hit);
             Vec3 dir = reflect(ray.direction, hit.normal) + rng.inUnitSphere() * mat.roughness;
             if (dot(dir, hit.normal) <= 0.0f)
                 return radiance; // scattered into the surface: absorbed
             ray = {hit.point, normalize(dir)};
-            throughput = throughput * mat.albedo;
+            throughput = throughput * albedo;
             break;
         }
         case MaterialType::Dielectric: {

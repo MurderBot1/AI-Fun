@@ -57,6 +57,12 @@ std::shared_ptr<Scene> makeGlassGallery() {
     Material matte;
     matte.albedo = {0.2f, 0.4f, 0.8f};
 
+    Texture checker;
+    checker.type = TextureType::Checker;
+    checker.colorA = {1.0f, 1.0f, 1.0f};
+    checker.colorB = {0.35f, 0.35f, 0.4f};
+    checker.scale = 0.8f;
+    floorMat.texture = scene->addTexture(checker);
     scene->addPlane({0, 0, 0}, {0, 1, 0}, scene->addMaterial(floorMat));
     scene->addQuad({-3, 6, -2}, {-3, 6, 2}, {3, 6, 2}, {3, 6, -2}, scene->addMaterial(light));
 

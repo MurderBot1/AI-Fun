@@ -6,6 +6,23 @@
 
 namespace rt {
 
+enum class TextureType { Checker, Noise, Marble, Image };
+
+// Colour patterns multiplied into a material's albedo. Checker/Noise/Marble are "solid" textures
+// evaluated at the world-space hit point; Image uses the hit's (u, v).
+struct Texture {
+    TextureType type = TextureType::Checker;
+    Vec3 colorA{1, 1, 1}; // checker "white" square / noise low end
+    Vec3 colorB{0, 0, 0}; // checker "black" square / noise high end
+    float scale = 1.0f;   // pattern frequency (features per world unit; Image: tile repeats)
+    // Image data: tightly packed 8-bit RGB, width*height*3 bytes.
+    int width = 0, height = 0;
+    std::vector<uint8_t> rgb;
+
+    static Texture image(int w, int h, std::vector<uint8_t> rgb, float repeat = 1.0f);
+    Vec3 sample(const Vec3& point, float u, float v) const;
+};
+
 enum class MaterialType { Lambertian, Metal, Dielectric, Emissive };
 
 struct Material {
@@ -14,6 +31,7 @@ struct Material {
     float roughness = 0.0f; // metal fuzz
     float ior = 1.5f;       // dielectric index of refraction
     Vec3 emission{0, 0, 0}; // emissive radiance
+    int texture = -1;       // index from Scene::addTexture(); -1 = flat albedo
 };
 
 struct Sphere {
@@ -30,7 +48,9 @@ struct Triangle {
 struct Hit {
     float t = 0;
     Vec3 point;
-    Vec3 normal; // always faces against the incoming ray
+    float u = 0, v = 0; // surface parameters in [0,1] (spheres: longitude/latitude; triangles:
+                        // planar projection along the dominant normal axis)
+    Vec3 normal;        // always faces against the incoming ray
     bool frontFace = true;
     int material = 0;
     int light = -1; // index into the scene's light list if the surface is an emitter, else -1
@@ -48,6 +68,9 @@ struct LightSample {
 class Scene {
   public:
     int addMaterial(const Material& m);
+    int addTexture(const Texture& t);
+    // Albedo of the hit surface: the material colour times its texture (if any).
+    Vec3 albedoAt(const Hit& hit) const;
     void addSphere(const Sphere& s);
     void addTriangle(const Triangle& t);
     // Two triangles; corners given in order around the quad.
@@ -112,6 +135,7 @@ class Scene {
     std::vector<Light> m_lights;
     std::vector<int> m_sphereLight, m_triangleLight; // light index per primitive, or -1
     std::vector<Material> m_materials;
+    std::vector<Texture> m_textures;
     std::vector<Sphere> m_spheres;
     std::vector<Triangle> m_triangles;
     std::vector<uint32_t> m_prims;
