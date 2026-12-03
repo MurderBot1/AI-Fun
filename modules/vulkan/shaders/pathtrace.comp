@@ -1,0 +1,233 @@
+#version 450
+// GPU path tracer (experimental): BVH traversal + diffuse / metal / glass / emissive materials,
+// gradient sky, Russian roulette. Mirrors the CPU tracer without next-event estimation, textures
+// or the sun, so compare it with `rtcli --no-nee`. Accumulates radiance sums per pixel.
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(std430, binding = 0) buffer Accum { vec4 accum[]; };
+layout(std430, binding = 1) readonly buffer Nodes { uvec4 nodes[]; };  // 2 per node
+layout(std430, binding = 2) readonly buffer Prims { uint prims[]; };
+layout(std430, binding = 3) readonly buffer Tris { vec4 tris[]; };      // 3 per triangle
+layout(std430, binding = 4) readonly buffer Spheres { vec4 spheres[]; }; // 2 per sphere
+layout(std430, binding = 5) readonly buffer Mats { vec4 mats[]; };      // 3 per material
+
+layout(std140, binding = 6) uniform Params {
+    vec4 camPos;
+    vec4 lowerLeft;
+    vec4 horizontal;
+    vec4 vertical;
+    vec4 lensR;       // camera right * aperture / 2
+    vec4 lensU;       // camera up * aperture / 2
+    vec4 skyTop;      // xyz, w = sky intensity
+    vec4 skyBottom;
+    uvec4 dims;       // x = width, y = height, z = max depth, w = aperture enabled
+} P;
+layout(push_constant) uniform Pass { uint sampleIndex; } PC;
+
+const uint kTriBit = 0x80000000u;
+
+uint rngState;
+uint rngInc;
+
+uint pcgNext() {
+    uint old = rngState;
+    rngState = old * 747796405u + rngInc;
+    uint word = ((old >> ((old >> 28u) + 4u)) ^ old) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+float rnd() { return float(pcgNext() >> 8) * (1.0 / 16777216.0); }
+
+vec3 unitVector() {
+    float z = rnd() * 2.0 - 1.0;
+    float a = rnd() * 6.28318530718;
+    float r = sqrt(max(0.0, 1.0 - z * z));
+    return vec3(r * cos(a), r * sin(a), z);
+}
+vec3 inUnitSphere() {
+    for (int i = 0; i < 16; ++i) {
+        vec3 p = vec3(rnd(), rnd(), rnd()) * 2.0 - 1.0;
+        if (dot(p, p) < 1.0) return p;
+    }
+    return vec3(0.0);
+}
+
+struct Hit { float t; vec3 normal; bool front; uint mat; };
+
+bool boxHit(vec3 bmin, vec3 bmax, vec3 o, vec3 inv, float tMin, float tMax) {
+    vec3 t0 = (bmin - o) * inv;
+    vec3 t1 = (bmax - o) * inv;
+    vec3 lo = min(t0, t1), hi = max(t0, t1);
+    float a = max(max(lo.x, lo.y), max(lo.z, tMin));
+    float b = min(min(hi.x, hi.y), min(hi.z, tMax));
+    return a <= b;
+}
+
+// Distance test for one primitive; returns negative when missed.
+float primDist(uint ref, vec3 o, vec3 d, float tMin, float tMax) {
+    float t;
+    if ((ref & kTriBit) != 0u) {
+        uint i = (ref & ~kTriBit) * 3u;
+        vec3 v0 = tris[i].xyz;
+        vec3 e1 = tris[i + 1u].xyz - v0;
+        vec3 e2 = tris[i + 2u].xyz - v0;
+        vec3 p = cross(d, e2);
+        float det = dot(e1, p);
+        if (abs(det) < 1e-9) return -1.0;
+        float inv = 1.0 / det;
+        vec3 s = o - v0;
+        float u = dot(s, p) * inv;
+        if (u < 0.0 || u > 1.0) return -1.0;
+        vec3 q = cross(s, e1);
+        float v = dot(d, q) * inv;
+        if (v < 0.0 || u + v > 1.0) return -1.0;
+        t = dot(e2, q) * inv;
+    } else {
+        vec4 sp = spheres[ref * 2u];
+        vec3 oc = o - sp.xyz;
+        float b = dot(oc, d);
+        vec3 perp = oc - d * b;
+        float disc = sp.w * sp.w - dot(perp, perp);
+        if (disc < 0.0) return -1.0;
+        float sq = sqrt(disc);
+        t = -b - sq;
+        if (t < tMin || t > tMax) t = -b + sq;
+    }
+    if (t < tMin || t > tMax) return -1.0;
+    return t;
+}
+
+bool intersect(vec3 o, vec3 d, inout Hit hit) {
+    vec3 inv = 1.0 / d;
+    uint stack[64];
+    int sp = 0;
+    stack[sp++] = 0u;
+    float tMax = 1e30;
+    uint best = 0u;
+    bool any = false;
+    while (sp > 0) {
+        uint ni = stack[--sp];
+        uvec4 a = nodes[ni * 2u];
+        uvec4 b = nodes[ni * 2u + 1u];
+        vec3 bmin = uintBitsToFloat(a.xyz);
+        vec3 bmax = uintBitsToFloat(b.xyz);
+        if (!boxHit(bmin, bmax, o, inv, 1e-3, tMax)) continue;
+        uint left = a.w;
+        uint count = b.w & 0x0FFFFFFFu;
+        uint axis = b.w >> 28u;
+        if (count > 0u) {
+            for (uint i = 0u; i < count; ++i) {
+                uint ref = prims[left + i];
+                float t = primDist(ref, o, d, 1e-3, tMax);
+                if (t > 0.0) { any = true; best = ref; tMax = t; }
+            }
+        } else {
+            if (d[axis] >= 0.0) { stack[sp++] = left + 1u; stack[sp++] = left; }
+            else                { stack[sp++] = left;      stack[sp++] = left + 1u; }
+        }
+    }
+    if (!any) return false;
+    vec3 outward;
+    if ((best & kTriBit) != 0u) {
+        uint i = (best & ~kTriBit) * 3u;
+        vec3 v0 = tris[i].xyz;
+        outward = normalize(cross(tris[i + 1u].xyz - v0, tris[i + 2u].xyz - v0));
+        hit.mat = floatBitsToUint(tris[i].w);
+    } else {
+        vec4 s = spheres[best * 2u];
+        outward = (o + d * tMax - s.xyz) / s.w;
+        hit.mat = floatBitsToUint(spheres[best * 2u + 1u].x);
+    }
+    hit.t = tMax;
+    hit.front = dot(d, outward) < 0.0;
+    hit.normal = hit.front ? outward : -outward;
+    return true;
+}
+
+float schlick(float c, float ior) {
+    float r0 = (1.0 - ior) / (1.0 + ior);
+    r0 *= r0;
+    return r0 + (1.0 - r0) * pow(1.0 - c, 5.0);
+}
+
+vec3 trace(vec3 o, vec3 d) {
+    vec3 radiance = vec3(0.0);
+    vec3 thr = vec3(1.0);
+    int maxDepth = int(P.dims.z);
+    for (int depth = 0; depth < maxDepth; ++depth) {
+        Hit h;
+        if (!intersect(o, d, h)) {
+            float t = 0.5 * (d.y + 1.0);
+            radiance += thr * mix(P.skyBottom.xyz, P.skyTop.xyz, t) * P.skyTop.w;
+            break;
+        }
+        vec4 m0 = mats[h.mat * 3u];       // albedo, type
+        vec4 m1 = mats[h.mat * 3u + 1u];  // emission, roughness
+        vec4 m2 = mats[h.mat * 3u + 2u];  // ior
+        uint type = floatBitsToUint(m0.w);
+        vec3 p = o + d * h.t;
+        radiance += thr * m1.xyz;
+        if (type == 3u) break; // emissive
+        if (type == 0u) {
+            vec3 nd = h.normal + unitVector();
+            if (dot(nd, nd) < 1e-8) nd = h.normal;
+            d = normalize(nd);
+            thr *= m0.xyz;
+        } else if (type == 1u) {
+            vec3 nd = reflect(d, h.normal) + inUnitSphere() * m1.w;
+            if (dot(nd, h.normal) <= 0.0) break;
+            d = normalize(nd);
+            thr *= m0.xyz;
+        } else {
+            float ratio = h.front ? 1.0 / m2.x : m2.x;
+            float cosT = min(dot(-d, h.normal), 1.0);
+            float sinT = sqrt(max(0.0, 1.0 - cosT * cosT));
+            vec3 nd;
+            if (ratio * sinT > 1.0 || schlick(cosT, ratio) > rnd()) {
+                nd = reflect(d, h.normal);
+            } else {
+                vec3 perp = (d + h.normal * cosT) * ratio;
+                vec3 par = h.normal * -sqrt(abs(1.0 - dot(perp, perp)));
+                nd = perp + par;
+            }
+            d = normalize(nd);
+        }
+        o = p;
+        if (depth >= 3) {
+            float pr = min(0.95, max(0.05, max(thr.x, max(thr.y, thr.z))));
+            if (rnd() > pr) break;
+            thr /= pr;
+        }
+    }
+    return radiance;
+}
+
+void main() {
+    uvec2 px = gl_GlobalInvocationID.xy;
+    uint w = P.dims.x, hgt = P.dims.y;
+    if (px.x >= w || px.y >= hgt) return;
+    uint pixel = px.y * w + px.x;
+    rngInc = (pixel << 1u) | 1u;
+    rngState = 0u;
+    pcgNext();
+    rngState += pixel * 0x9E3779B9u + PC.sampleIndex * 0x85EBCA6Bu;
+    pcgNext();
+
+    float u = (float(px.x) + rnd()) / float(w);
+    float v = 1.0 - (float(px.y) + rnd()) / float(hgt);
+    vec3 offset = vec3(0.0);
+    if (P.dims.w != 0u) {
+        vec2 q = vec2(0.0);
+        for (int i = 0; i < 16; ++i) {
+            q = vec2(rnd(), rnd()) * 2.0 - 1.0;
+            if (dot(q, q) < 1.0) break;
+        }
+        offset = P.lensR.xyz * q.x + P.lensU.xyz * q.y;
+    }
+    vec3 origin = P.camPos.xyz + offset;
+    vec3 dir = normalize(P.lowerLeft.xyz + P.horizontal.xyz * u + P.vertical.xyz * v - origin);
+    vec3 c = trace(origin, dir);
+    if (!(c.x == c.x && c.y == c.y && c.z == c.z)) c = vec3(0.0);
+    float m = max(c.x, max(c.y, c.z));
+    if (m > 12.0) c *= 12.0 / m;
+    accum[pixel] += vec4(c, 1.0);
+}

@@ -10,7 +10,7 @@ initialises a Vulkan instance when a Vulkan loader is available.
     progressive multi-threaded renderer, next-event estimation with MIS for sphere/triangle lights, variance-guided à-trous denoiser for the
     displayed frame, preset scenes: showcase / Cornell box / glass gallery, Wavefront OBJ and glTF 2.0 (.gltf/.glb) loaders, JSON scene save/load (`--save`/`--load`, strictly validated), Reinhard/ACES tone mapping, exposure and bloom, procedural and image textures, sun + importance-sampled HDRI environment lighting, homogeneous fog with Henyey-Greenstein scattering). No GPU or window needed.
   - `glfw` – window wrapper around GLFW
-  - `vulkan` – Vulkan backend (instance/device/swapchain/frame loop, texture upload; loaded with volk)
+  - `vulkan` – Vulkan backend (instance/device/swapchain/frame loop, texture upload; loaded with volk) and an experimental headless compute path tracer (`GpuTracer`, `rtcli --gpu`; GLSL in `modules/vulkan/shaders`, regenerate SPIR-V with `tools/compile_shaders.sh`)
   - `ui` – Dear ImGui on top of GLFW + the Vulkan backend
   - `audio` – miniaudio engine wrapper (volume, test tone, file playback, synthesised "render finished" chime); degrades to a no-op without a device
 - `tools/rtbench` – micro benchmarks (BVH build, rays/s, samples/s per preset); `--quick` for CI
