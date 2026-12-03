@@ -106,6 +106,9 @@ class Scene {
 
     // Must be called after the last add*() and before intersect(). Builds a binned-SAH BVH.
     void build();
+    // Flattened BVH for GPU upload: 8 words per node [min.xyz (float bits), left, max.xyz (float
+    // bits), count | axis << 28] and the primitive reference list (top bit set = triangle).
+    void exportBvh(std::vector<uint32_t>& nodeWords, std::vector<uint32_t>& primRefs) const;
     // BVH statistics (for tests and the benchmark).
     size_t bvhNodeCount() const { return m_nodes.size(); }
     int bvhDepth() const;

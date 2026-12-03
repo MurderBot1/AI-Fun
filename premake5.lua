@@ -46,10 +46,11 @@ project "rtcli"
     kind "ConsoleApp"
     location "build/tools"
     files { "tools/rtcli/**.cpp" }
-    links { "raytracer" }
-    includedirs { "modules/raytracer/include" }
+    links { "vulkan_backend", "raytracer", "volk" }
+    includedirs { "modules/raytracer/include", "modules/vulkan/include", "vendor/Vulkan-Headers/include" }
+    defines { "VK_NO_PROTOTYPES" }
     filter "system:linux"
-        links { "pthread" }
+        links { "pthread", "dl" }
     filter {}
 
 project "rtbench"

@@ -7,6 +7,7 @@
 #include "raytracer/presets.h"
 #include "raytracer/renderer.h"
 #include "raytracer/scene_io.h"
+#include "vulkan_backend/gpu_tracer.h"
 
 #include <algorithm>
 #include <cmath>
@@ -20,6 +21,7 @@ int main(int argc, char** argv) {
     bool denoise = false, nee = true;
     rt::ScenePreset preset = rt::ScenePreset::Showcase;
     float fogDensity = 0.0f, fogG = 0.0f;
+    bool useGpu = false;
     const char* objPath = nullptr;
     const char* gltfPath = nullptr;
     const char* loadPath = nullptr;
@@ -65,6 +67,8 @@ int main(int argc, char** argv) {
             savePath = argv[++i];
         else if (i > 0 && std::strcmp(argv[i], "--gltf") == 0 && i + 1 < argc)
             gltfPath = argv[++i];
+        else if (i > 0 && std::strcmp(argv[i], "--gpu") == 0)
+            useGpu = true;
         else if (i > 0 && std::strcmp(argv[i], "--fog") == 0 && i + 1 < argc)
             fogDensity = static_cast<float>(std::atof(argv[++i]));
         else if (i > 0 && std::strcmp(argv[i], "--fog-g") == 0 && i + 1 < argc)
@@ -150,6 +154,38 @@ int main(int argc, char** argv) {
     if (savePath && !rt::saveSceneFile(savePath, *scene, &camera)) {
         std::fprintf(stderr, "cannot write %s\n", savePath);
         return 1;
+    }
+    if (useGpu) { // experimental Vulkan compute path (no NEE / textures / sun / fog)
+        std::string err;
+        auto gpu = vkbackend::GpuTracer::create(width, height, err);
+        if (!gpu) {
+            std::fprintf(stderr, "GPU tracer unavailable: %s\n", err.c_str());
+            return 1;
+        }
+        std::fprintf(stderr,
+                     "note: the GPU path has no next-event estimation, textures, sun, HDRI or "
+                     "fog (compare with --no-nee)\n");
+        gpu->setScene(*scene);
+        gpu->setCamera(camera);
+        if (!gpu->render(samples)) {
+            std::fprintf(stderr, "GPU render failed\n");
+            return 1;
+        }
+        std::vector<float> rgb;
+        gpu->readback(rgb);
+        std::vector<uint8_t> out(static_cast<size_t>(width) * height * 4, 255);
+        for (size_t i = 0; i < rgb.size() / 3; ++i)
+            for (int c = 0; c < 3; ++c) {
+                const float v = std::min(1.0f, std::max(0.0f, rgb[i * 3 + c]));
+                out[i * 4 + c] = static_cast<uint8_t>(std::pow(v, 1.0f / 2.2f) * 255.0f + 0.5f);
+            }
+        if (!rt::writeImage(path, out, width, height)) {
+            std::fprintf(stderr, "cannot write %s\n", path);
+            return 1;
+        }
+        std::printf("wrote %s (%dx%d, %d spp, GPU: %s)\n", path, width, height, samples,
+                    gpu->deviceName().c_str());
+        return 0;
     }
     if (adaptive > 0.0f)
         renderer.setAdaptive(true, adaptive);

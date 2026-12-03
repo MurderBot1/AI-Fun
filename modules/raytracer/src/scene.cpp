@@ -1,6 +1,7 @@
 #include "raytracer/scene.h"
 
 #include <algorithm>
+#include <cstring>
 #include <utility>
 
 namespace rt {
@@ -637,6 +638,22 @@ bool hitBox(const Vec3& bmin, const Vec3& bmax, const Ray& ray, const Vec3& invD
     return true;
 }
 } // namespace
+
+void Scene::exportBvh(std::vector<uint32_t>& nodeWords, std::vector<uint32_t>& primRefs) const {
+    auto bits = [](float f) {
+        uint32_t u;
+        std::memcpy(&u, &f, sizeof u);
+        return u;
+    };
+    nodeWords.clear();
+    nodeWords.reserve(m_nodes.size() * 8);
+    for (const Node& n : m_nodes) {
+        nodeWords.insert(nodeWords.end(),
+                         {bits(n.bmin.x), bits(n.bmin.y), bits(n.bmin.z), n.left, bits(n.bmax.x),
+                          bits(n.bmax.y), bits(n.bmax.z), n.count | (n.axis << 28)});
+    }
+    primRefs = m_prims;
+}
 
 bool Scene::intersect(const Ray& ray, float tMin, float tMax, Hit& hit) const {
     if (m_nodes.empty())

@@ -34,3 +34,12 @@ scene editor edits a private copy, rebuilds it and swaps the `shared_ptr` in, wh
 ## Testing
 `tests/` runs without a GPU or audio device. Golden images compare small renders of each preset against
 committed references with a tolerance (see `tests/test_golden.cpp` for how to regenerate them).
+
+## GPU path tracer (experimental)
+`vkbackend::GpuTracer` (`modules/vulkan`) runs a compute-shader path tracer on any Vulkan device, headless.
+It uploads the CPU scene's BVH, triangles, spheres and materials as storage buffers and accumulates
+radiance per pixel. It supports the same four materials, thin-lens camera and gradient sky, but **not**
+next-event estimation, textures, sun/HDRI or fog, so compare it with `rtcli --no-nee`. The shader
+(`shaders/pathtrace.comp`) is compiled to SPIR-V by `tools/compile_shaders.sh` and the generated
+`pathtrace_spv.h` is committed, so builds need no shader compiler. Tests skip themselves when no Vulkan
+compute device exists; with one (e.g. Mesa lavapipe) they check the output against the CPU renderer.
